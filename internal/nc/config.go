@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,13 @@ import (
 
 // ErrHelp is returned when help output was requested.
 var ErrHelp = pflag.ErrHelp
+
+// ProxyPasswordEnv names the environment variable that supplies the proxy password,
+// so that it does not appear on the command line (visible in ps and shell history).
+const ProxyPasswordEnv = "GONC_PROXY_PASSWORD"
+
+// getenv is replaced in tests.
+var getenv = os.Getenv
 
 // ErrUsage is returned when usage synopsis was printed due to missing arguments.
 var ErrUsage = errors.New("usage")
@@ -69,6 +77,7 @@ type Config struct {
 	ProxyAddr  string
 	ProxyProto string
 	ProxyUser  string
+	ProxyPass  string
 
 	// Socket options (Stage 2)
 	RecvBuf int
@@ -118,7 +127,7 @@ func ParseArgs(prog string, args []string, stderr io.Writer) (Config, error) {
 	// OpenBSD nc 2nd-stage flags
 	fs.StringVarP(&cfg.ProxyAddr, "proxy", "x", "", "Specify proxy address and optional port (addr[:port])")
 	fs.StringVarP(&cfg.ProxyProto, "proxy-type", "X", "", `Proxy protocol: "4", "4A", "5" (SOCKS), or "connect" (HTTP)`)
-	fs.StringVarP(&cfg.ProxyUser, "proxy-user", "P", "", "Username (or user:pass) for proxy authentication")
+	fs.StringVarP(&cfg.ProxyUser, "proxy-user", "P", "", "Username for proxy authentication (password from $"+ProxyPasswordEnv+")")
 	fs.IntVarP(&cfg.RecvBuf, "recv-buf", "I", 0, "TCP receive buffer length in bytes")
 	fs.IntVarP(&cfg.SendBuf, "send-buf", "O", 0, "TCP send buffer length in bytes")
 	fs.StringVarP(&tosStr, "tos", "T", "", "IP Type of Service / DSCP keyword or numeric value")
@@ -241,6 +250,14 @@ func ParseArgs(prog string, args []string, stderr io.Writer) (Config, error) {
 			return Config{}, err
 		}
 		cfg.ProxyAddr = addr
+
+		if user, pass, ok := strings.Cut(cfg.ProxyUser, ":"); ok {
+			// Still accepted for compatibility, but the password is visible to other users.
+			fmt.Fprintf(stderr, "%s: warning: password given with -P is visible in the process list; set %s instead\n", prog, ProxyPasswordEnv)
+			cfg.ProxyUser, cfg.ProxyPass = user, pass
+		} else if cfg.ProxyUser != "" {
+			cfg.ProxyPass = getenv(ProxyPasswordEnv)
+		}
 	}
 
 	pos := fs.Args()

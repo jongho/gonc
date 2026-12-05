@@ -91,10 +91,10 @@ gonc [options] host:port
 | `-i secs` | 줄 전송 및 포트 검사 간격(초) | Delay interval for lines sent and ports scanned |
 | `-x addr[:port]` | 프록시 주소 및 포트(기본: SOCKS `1080`, HTTP `3128`) | Proxy address and optional port |
 | `-X proto` | 프록시 프로토콜(`4`, `4A`, `5`, `connect`, 기본 `5`) | Proxy protocol (`4`, `4A`, `5`, or `connect`) |
-| `-P user[:pass]` | 프록시 인증 사용자명(또는 `user:pass`) | Proxy authentication username (or `user:pass`) |
+| `-P user` | 프록시 인증 사용자명. 비밀번호는 환경 변수 `GONC_PROXY_PASSWORD`로 준다 | Proxy authentication username; password from `GONC_PROXY_PASSWORD` |
 | `-I len`, `-O len` | TCP 수신·송신 소켓 버퍼 크기(바이트) | TCP receive and send buffer length |
 | `-T keyword` | IP TOS / DSCP 키워드 또는 숫자(`0x10`, `ef`, `af21` 등) | IP Type of Service / DSCP keyword or value |
-| `-M ttl` | 송신 IPv4 TTL / IPv6 Hop Limit (`1`~`255`) | Outgoing IPv4 TTL / IPv6 Hop Limit |
+| `-M ttl` | 송신 IPv4 TTL / IPv6 Hop Limit (`1`～`255`) | Outgoing IPv4 TTL / IPv6 Hop Limit |
 | `-r` | `-z` 포트 검사 순서 무작위화 | Randomize remote port order |
 | `-W n` | UDP 패킷 `n`개 수신 후 종료 | Terminate after receiving `n` UDP packets |
 | `-h` | 도움말 출력 | Print usage help |
@@ -169,9 +169,13 @@ printf "GET / HTTP/1.0\nHost: example.com\n\n" | gonc -C -N example.com 80
 # SOCKS5 프록시 (기본 프로토콜 5, 기본 포트 1080)
 gonc -x 127.0.0.1:1080 example.com 80
 
-# HTTP CONNECT 프록시 + 인증
-gonc -x 127.0.0.1:3128 -X connect -P user:pass example.com 443
+# HTTP CONNECT 프록시 + 인증 (비밀번호는 환경 변수로)
+GONC_PROXY_PASSWORD='secret' gonc -x 127.0.0.1:3128 -X connect -P user example.com 443
 ```
+
+비밀번호를 `-P user:pass`처럼 명령줄에 쓰면 같은 장비의 다른 사용자가 `ps`로 볼 수 있고 셸 기록에도 남는다. 호환을 위해 아직 받지만 경고를 출력한다. 비밀번호는 `GONC_PROXY_PASSWORD`로 준다.
+
+Passwords given as `-P user:pass` are visible to other users via `ps` and stay in shell history. They are still accepted for compatibility but print a warning; use `GONC_PROXY_PASSWORD` instead.
 
 ### 트래픽 hexdump 관찰 (`--hexdump`)
 
@@ -224,8 +228,9 @@ tar czf - -C /src/dir . | gonc -N --checksum --stats 192.0.2.10 9090
 # SOCKS5 프록시 경유
 ssh -o ProxyCommand="gonc -x 127.0.0.1:1080 -X 5 %h %p" user@target.example.com
 
-# HTTP CONNECT 프록시 경유 (인증 포함)
-ssh -o ProxyCommand="gonc -x proxy.corp.local:3128 -X connect -P user:pass %h %p" user@target.example.com
+# HTTP CONNECT 프록시 경유 (인증 포함, 비밀번호는 ssh를 실행하는 셸의 환경 변수로)
+export GONC_PROXY_PASSWORD='secret'
+ssh -o ProxyCommand="gonc -x proxy.corp.local:3128 -X connect -P user %h %p" user@target.example.com
 ```
 
 ### 4. 프로토콜 원문 디버깅 및 요청 패킷 덤프 (`-C`, `-d`, `--hexdump`)

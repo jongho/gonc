@@ -110,7 +110,8 @@ func TestProxyHTTPConnect(t *testing.T) {
 		Ports:         []int{targetPort},
 		ProxyAddr:     ln.Addr().String(),
 		ProxyProto:    "connect",
-		ProxyUser:     "alice:secret",
+		ProxyUser:     "alice",
+		ProxyPass:     "secret",
 		ShutdownOnEOF: true,
 		Timeout:       2 * time.Second,
 	}
@@ -394,7 +395,8 @@ func TestProxySOCKS5NoAuthAndUserPass(t *testing.T) {
 			Ports:         []int{targetPort},
 			ProxyAddr:     proxyAddr,
 			ProxyProto:    "5",
-			ProxyUser:     "u1:p1",
+			ProxyUser:     "u1",
+			ProxyPass:     "p1",
 			ShutdownOnEOF: true,
 			Timeout:       2 * time.Second,
 		}
@@ -408,7 +410,7 @@ func TestProxySOCKS5NoAuthAndUserPass(t *testing.T) {
 		// Wrong password must fail cleanly with exit code 1.
 		stdout.Reset()
 		stderr.Reset()
-		cfg.ProxyUser = "u1:wrong"
+		cfg.ProxyPass = "wrong"
 		if code := Run(context.Background(), cfg, strings.NewReader("bad"), &stdout, &stderr); code != 1 {
 			t.Fatalf("wrong password expected code=1, got %d", code)
 		}
