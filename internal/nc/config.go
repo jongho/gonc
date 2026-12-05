@@ -14,13 +14,14 @@ var ErrHelp = pflag.ErrHelp
 
 // Config holds parsed command-line options for a gonc invocation.
 type Config struct {
-	Checksum bool
-	Stats    bool
-	Listen   bool
-	Verbose  bool
-	Hexdump  bool
-	Timeout  time.Duration
-	Addr     string
+	Checksum      bool
+	Stats         bool
+	Listen        bool
+	Verbose       bool
+	Hexdump       bool
+	ShutdownOnEOF bool
+	Timeout       time.Duration
+	Addr          string
 }
 
 // ParseArgs parses CLI flags and positional arguments into a Config.
@@ -35,6 +36,7 @@ func ParseArgs(prog string, args []string, stderr io.Writer) (Config, error) {
 	fs.BoolVarP(&cfg.Listen, "listen", "l", false, "Work in listen mode")
 	fs.BoolVarP(&cfg.Verbose, "verbose", "v", false, "Show verbose progress messages")
 	fs.BoolVarP(&cfg.Hexdump, "hexdump", "x", false, "Show hexdump of traffic")
+	fs.BoolVarP(&cfg.ShutdownOnEOF, "shutdown", "N", false, "Shutdown the network socket after EOF on stdin")
 	fs.UintVarP(&timeoutSec, "timeout", "w", 0, "Connection timeout seconds")
 
 	fs.Usage = func() {
