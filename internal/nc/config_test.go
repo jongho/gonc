@@ -196,7 +196,22 @@ func TestParseArgsUnixAndHelp(t *testing.T) {
 	if !errors.Is(err, ErrHelp) {
 		t.Fatalf("err = %v, want ErrHelp", err)
 	}
-	if !strings.Contains(stderr.String(), "Usage: gonc") {
+	if !strings.Contains(stderr.String(), "usage: gonc [-46CdhklNnUuvz]") {
 		t.Fatalf("expected usage in stderr, got %q", stderr.String())
+	}
+}
+
+func TestParseArgsNoArgsPrintsUsage(t *testing.T) {
+	var stderr bytes.Buffer
+	_, err := ParseArgs("gonc", nil, &stderr)
+	if !errors.Is(err, ErrUsage) {
+		t.Fatalf("err = %v, want ErrUsage", err)
+	}
+	out := stderr.String()
+	if !strings.Contains(out, "usage: gonc [-46CdhklNnUuvz]") {
+		t.Fatalf("expected nc-style usage synopsis in stderr, got %q", out)
+	}
+	if strings.Contains(out, "Options:") {
+		t.Fatalf("no-arg usage should stay concise without full Options list, got %q", out)
 	}
 }

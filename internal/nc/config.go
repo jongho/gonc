@@ -16,6 +16,20 @@ import (
 // ErrHelp is returned when help output was requested.
 var ErrHelp = pflag.ErrHelp
 
+// ErrUsage is returned when usage synopsis was printed due to missing arguments.
+var ErrUsage = errors.New("usage")
+
+func printUsageSynopsis(w io.Writer, prog string) {
+	pad := strings.Repeat(" ", len("usage: "))
+	indent := pad + strings.Repeat(" ", len(prog)+1)
+	fmt.Fprintf(w, "usage: %s [-46CdhklNnUuvz] [-i interval] [-p source_port]\n", prog)
+	fmt.Fprintf(w, "%s[-q seconds] [-s sourceaddr] [-w timeout]\n", indent)
+	fmt.Fprintf(w, "%s[--checksum] [--stats] [--hexdump]\n", indent)
+	fmt.Fprintf(w, "%s[destination] [port]\n", indent)
+	fmt.Fprintf(w, "%s%s -l [options] [host] [port]\n", pad, prog)
+	fmt.Fprintf(w, "%s%s [options] host:port\n", pad, prog)
+}
+
 // Config holds parsed command-line options and targets for a gonc invocation.
 type Config struct {
 	// Protocol and addressing
@@ -89,10 +103,14 @@ func ParseArgs(prog string, args []string, stderr io.Writer) (Config, error) {
 	fs.BoolVar(&cfg.Hexdump, "hexdump", false, "Print directional hexdump of traffic to stderr")
 
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: %s [options] [destination] [port]\n", prog)
-		fmt.Fprintf(stderr, "       %s -l [options] [host] [port]\n", prog)
-		fmt.Fprintf(stderr, "       %s [options] host:port\n\nOptions:\n", prog)
+		printUsageSynopsis(stderr, prog)
+		fmt.Fprintf(stderr, "\nOptions:\n")
 		fs.PrintDefaults()
+	}
+
+	if len(args) == 0 {
+		printUsageSynopsis(stderr, prog)
+		return Config{}, ErrUsage
 	}
 
 	// Normalize "-q -1" style negative value after -q/--quit so pflag does not misread "-1" as a shorthand flag.

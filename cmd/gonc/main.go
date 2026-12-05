@@ -19,6 +19,9 @@ func main() {
 		if errors.Is(err, nc.ErrHelp) {
 			os.Exit(0)
 		}
+		if errors.Is(err, nc.ErrUsage) {
+			os.Exit(1)
+		}
 		fmt.Fprintf(os.Stderr, "%s: %v\n", prog, err)
 		os.Exit(1)
 	}
