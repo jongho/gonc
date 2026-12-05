@@ -92,24 +92,32 @@ func runClient(ctx context.Context, cfg Config, pump *stdinPump, stdout, stderr 
 		return 0
 	}
 
+	// Like OpenBSD nc, succeed when at least one port connected; a failed relay still fails.
 	proto := cfg.portLookupProto()
 	ports := orderedPorts(cfg.Ports, cfg.Randomize)
-	exitCode := 0
+	connected := false
+	relayFailed := false
+	exitCode := func() int {
+		if connected && !relayFailed {
+			return 0
+		}
+		return 1
+	}
 	for idx, port := range ports {
 		if idx > 0 && cfg.Interval > 0 {
 			if err := sleepContext(ctx, cfg.Interval); err != nil {
-				return exitCode
+				return exitCode()
 			}
 		}
 		conn, err := dialTarget(ctx, cfg, port)
 		if err != nil {
 			if ctx.Err() != nil {
-				return exitCode
+				return exitCode()
 			}
 			fmt.Fprintf(stderr, "Can't connect to %s %d: %s\n", cfg.Host, port, err)
-			exitCode = 1
 			continue
 		}
+		connected = true
 		if cfg.Verbose >= 1 {
 			fmt.Fprintf(stderr, "Connection to %s %d port [%s/*] succeeded!\n", cfg.Host, port, proto)
 		}
@@ -118,11 +126,11 @@ func runClient(ctx context.Context, cfg Config, pump *stdinPump, stdout, stderr 
 		}
 		if err := relayConn(ctx, cfg, conn, pump, stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "%s\n", err)
-			exitCode = 1
+			relayFailed = true
 		}
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	return exitCode
+	return exitCode()
 }
