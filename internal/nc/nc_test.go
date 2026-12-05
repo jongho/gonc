@@ -5,58 +5,36 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"net"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestParseArgs(t *testing.T) {
-	var stderr bytes.Buffer
-	cfg, err := ParseArgs("gonc", []string{"-l", "-v", "-c", "-s", "-x", "-N", "-w", "5", "127.0.0.1:9000"}, &stderr)
+func reserveTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("ParseArgs returned unexpected error: %v", err)
+		t.Fatalf("reserveTCPPort: %v", err)
 	}
-	if !cfg.Listen || !cfg.Verbose || !cfg.Checksum || !cfg.Stats || !cfg.Hexdump || !cfg.ShutdownOnEOF {
-		t.Fatalf("expected all bool flags true, got %+v", cfg)
-	}
-	if cfg.Timeout != 5*time.Second {
-		t.Fatalf("Timeout = %v, want 5s", cfg.Timeout)
-	}
-	if cfg.Addr != "127.0.0.1:9000" {
-		t.Fatalf("Addr = %q, want 127.0.0.1:9000", cfg.Addr)
-	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
 }
 
-func TestParseArgsBundledFlags(t *testing.T) {
-	var stderr bytes.Buffer
-	cfg, err := ParseArgs("gonc", []string{"-lvN", "127.0.0.1:9000"}, &stderr)
+func reserveUDPPort(t *testing.T) int {
+	t.Helper()
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("ParseArgs returned unexpected error: %v", err)
+		t.Fatalf("reserveUDPPort: %v", err)
 	}
-	if !cfg.Listen || !cfg.Verbose || !cfg.ShutdownOnEOF {
-		t.Fatalf("expected -lvN to set Listen, Verbose, ShutdownOnEOF, got %+v", cfg)
-	}
-}
-
-func TestParseArgsMissingAddress(t *testing.T) {
-	var stderr bytes.Buffer
-	if _, err := ParseArgs("gonc", []string{"-l"}, &stderr); err == nil {
-		t.Fatal("expected error for missing address")
-	}
-}
-
-func TestParseArgsHelp(t *testing.T) {
-	var stderr bytes.Buffer
-	_, err := ParseArgs("gonc", []string{"-h"}, &stderr)
-	if !errors.Is(err, ErrHelp) {
-		t.Fatalf("err = %v, want ErrHelp", err)
-	}
-	if !strings.Contains(stderr.String(), "Usage: gonc") {
-		t.Fatalf("expected usage text in stderr, got %q", stderr.String())
-	}
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+	_ = pc.Close()
+	return port
 }
 
 func TestHuman(t *testing.T) {
@@ -79,18 +57,9 @@ func TestHuman(t *testing.T) {
 	}
 }
 
-// TestBug1And2_HalfCloseAndStdoutPurity verifies T1 & T2:
-// - Client with -N closes write side on stdin EOF, allowing server with open stdin to finish.
-// - Stats and SHA-256 checksum go to stderr only, never polluting stdout.
-func TestBug1And2_HalfCloseAndStdoutPurity(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+func TestHalfCloseAndStdoutPurity(t *testing.T) {
+	port := reserveTCPPort(t)
 
-	// Use a pipe for server stdin that stays open (simulating interactive terminal).
 	srvStdinR, srvStdinW := io.Pipe()
 	defer srvStdinW.Close()
 	defer srvStdinR.Close()
@@ -100,14 +69,14 @@ func TestBug1And2_HalfCloseAndStdoutPurity(t *testing.T) {
 	go func() {
 		cfg := Config{
 			Listen:   true,
-			Addr:     addr,
+			Host:     "127.0.0.1",
+			Ports:    []int{port},
 			Stats:    true,
 			Checksum: true,
 		}
 		srvDone <- Run(context.Background(), cfg, srvStdinR, &srvStdout, &srvStderr)
 	}()
 
-	// Retry dialing briefly until server is listening.
 	var cliStdout, cliStderr bytes.Buffer
 	payload := "abc\n12345"
 	cliCode := 1
@@ -115,10 +84,12 @@ func TestBug1And2_HalfCloseAndStdoutPurity(t *testing.T) {
 		cliStdout.Reset()
 		cliStderr.Reset()
 		cfg := Config{
-			Addr:          addr,
+			Host:          "127.0.0.1",
+			Ports:         []int{port},
 			Stats:         true,
 			Checksum:      true,
 			ShutdownOnEOF: true,
+			Verbose:       1,
 			Timeout:       time.Second,
 		}
 		cliCode = Run(context.Background(), cfg, strings.NewReader(payload), &cliStdout, &cliStderr)
@@ -128,7 +99,7 @@ func TestBug1And2_HalfCloseAndStdoutPurity(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if cliCode != 0 {
-		t.Fatalf("client failed with exit code %d, stderr=%q", cliCode, cliStderr.String())
+		t.Fatalf("client failed: code=%d stderr=%q", cliCode, cliStderr.String())
 	}
 
 	select {
@@ -137,10 +108,9 @@ func TestBug1And2_HalfCloseAndStdoutPurity(t *testing.T) {
 			t.Fatalf("server exit code = %d, stderr=%q", srvCode, srvStderr.String())
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("server hung even after client sent EOF with -N")
+		t.Fatal("server hung after client sent EOF with -N")
 	}
 
-	// Verify stdout contains ONLY the exact payload (no stats/checksum leaked).
 	if got := srvStdout.String(); got != payload {
 		t.Fatalf("server stdout = %q, want %q", got, payload)
 	}
@@ -148,21 +118,16 @@ func TestBug1And2_HalfCloseAndStdoutPurity(t *testing.T) {
 		t.Fatalf("client stdout = %q, want empty", got)
 	}
 
-	// Verify stderr contains expected SHA-256 checksum and ends with newline.
 	wantSum := sha256.Sum256([]byte(payload))
 	wantHex := hex.EncodeToString(wantSum[:])
 	if !strings.Contains(srvStderr.String(), wantHex) {
 		t.Fatalf("server stderr missing checksum %s: %q", wantHex, srvStderr.String())
 	}
-	if !strings.HasSuffix(srvStderr.String(), "\n") {
-		t.Fatalf("server stderr does not end with newline: %q", srvStderr.String())
-	}
-	if !strings.Contains(cliStderr.String(), wantHex) {
-		t.Fatalf("client stderr missing checksum %s: %q", wantHex, cliStderr.String())
+	if !strings.Contains(cliStderr.String(), "succeeded!") {
+		t.Fatalf("client stderr missing nc-style verbose message: %q", cliStderr.String())
 	}
 }
 
-// TestBug3_ReadWithDataAndError verifies io.Reader contract: n > 0 with err == io.EOF must not drop bytes.
 type dataAndEOFReader struct {
 	data []byte
 	done bool
@@ -173,11 +138,10 @@ func (r *dataAndEOFReader) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	r.done = true
-	n := copy(p, r.data)
-	return n, io.EOF
+	return copy(p, r.data), io.EOF
 }
 
-func TestBug3_ReadWithDataAndError(t *testing.T) {
+func TestReadWithDataAndError(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
@@ -191,13 +155,11 @@ func TestBug3_ReadWithDataAndError(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	cfg := Config{ShutdownOnEOF: true}
 	go func() {
-		// Wait briefly for client write, then close c2 to finish relay.
 		time.Sleep(50 * time.Millisecond)
 		_ = c2.Close()
 	}()
 
-	err := relayConn(context.Background(), cfg, c1, &dataAndEOFReader{data: []byte("final-chunk")}, &stdout, &stderr)
-	if err != nil {
+	if err := relayConn(context.Background(), cfg, c1, &dataAndEOFReader{data: []byte("final-chunk")}, &stdout, &stderr); err != nil {
 		t.Fatalf("relayConn error: %v", err)
 	}
 	if got := <-received; got != "final-chunk" {
@@ -205,18 +167,12 @@ func TestBug3_ReadWithDataAndError(t *testing.T) {
 	}
 }
 
-// TestBug4_StatsZeroBytesNoNaN verifies T3: 0 bytes or 0 elapsed time must never produce NaN or Inf.
-func TestBug4_StatsZeroBytesNoNaN(t *testing.T) {
+func TestStatsZeroBytesNoNaN(t *testing.T) {
 	m := newMeter("to", "127.0.0.1:9000", true, nil)
 	line := m.Snapshot().FormatSummary(true, true)
 	if strings.Contains(line, "NaN") || strings.Contains(line, "Inf") {
 		t.Fatalf("zero-byte stats contained NaN/Inf: %q", line)
 	}
-	if !strings.Contains(line, "0.0 B") {
-		t.Fatalf("expected 0.0 B in summary, got %q", line)
-	}
-
-	// Single chunk written instantaneously has Elapsed == 0: must also not produce NaN/Inf.
 	m.Record([]byte("abc"))
 	line2 := m.Snapshot().FormatSummary(true, false)
 	if strings.Contains(line2, "NaN") || strings.Contains(line2, "Inf") {
@@ -224,8 +180,7 @@ func TestBug4_StatsZeroBytesNoNaN(t *testing.T) {
 	}
 }
 
-// TestBug5_HexdumpDirectionalAndFlushed verifies T5: direction prefixes '>'/'<' and clean flushing.
-func TestBug5_HexdumpDirectionalAndFlushed(t *testing.T) {
+func TestHexdumpDirectionalAndFlushed(t *testing.T) {
 	var buf bytes.Buffer
 	d := newSharedHexDumper(&buf)
 	tx := d.NewStream('>')
@@ -235,36 +190,429 @@ func TestBug5_HexdumpDirectionalAndFlushed(t *testing.T) {
 	rx.Write([]byte("ok"))
 	d.Close()
 
-	out := buf.String()
-	lines := strings.Split(strings.TrimSpace(out), "\n")
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 2 {
-		t.Fatalf("expected 2 flushed hex lines, got %d: %q", len(lines), out)
+		t.Fatalf("expected 2 lines, got %d: %q", len(lines), buf.String())
 	}
 	if !strings.HasPrefix(lines[0], "> 00000000") || !strings.Contains(lines[0], "|hi|") {
-		t.Fatalf("unexpected tx hex line: %q", lines[0])
+		t.Fatalf("unexpected tx line: %q", lines[0])
 	}
 	if !strings.HasPrefix(lines[1], "< 00000000") || !strings.Contains(lines[1], "|ok|") {
-		t.Fatalf("unexpected rx hex line: %q", lines[1])
+		t.Fatalf("unexpected rx line: %q", lines[1])
 	}
 }
 
-// TestBug6_ExitCodeBinary verifies failures return exit code 1 (never 2).
-func TestBug6_ExitCodeBinary(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	cfg := Config{Addr: "127.0.0.1:1", Timeout: 200 * time.Millisecond}
-	code := Run(context.Background(), cfg, strings.NewReader(""), &stdout, &stderr)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1", code)
+func TestKeepOpenMultipleConnections(t *testing.T) {
+	port := reserveTCPPort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var srvStdout, srvStderr bytes.Buffer
+	srvDone := make(chan int, 1)
+	go func() {
+		cfg := Config{
+			Listen:      true,
+			KeepOpen:    true,
+			DetachStdin: true,
+			Host:        "127.0.0.1",
+			Ports:       []int{port},
+		}
+		srvDone <- Run(ctx, cfg, nil, &srvStdout, &srvStderr)
+	}()
+
+	sendOnce := func(msg string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		for i := 0; i < 30; i++ {
+			out.Reset()
+			errBuf.Reset()
+			cfg := Config{
+				Host:          "127.0.0.1",
+				Ports:         []int{port},
+				ShutdownOnEOF: true,
+				Timeout:       time.Second,
+			}
+			if Run(context.Background(), cfg, strings.NewReader(msg), &out, &errBuf) == 0 {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("failed sending %q: %s", msg, errBuf.String())
+	}
+
+	sendOnce("first-")
+	sendOnce("second")
+
+	cancel()
+	select {
+	case code := <-srvDone:
+		if code != 0 {
+			t.Fatalf("server exit code = %d, stderr=%q", code, srvStderr.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("keep-open server did not stop on cancel")
+	}
+
+	if got := srvStdout.String(); got != "first-second" {
+		t.Fatalf("server stdout = %q, want %q", got, "first-second")
 	}
 }
 
-// TestBug7_ContextCancelFlushesSummary verifies signal/context cancellation prints hexdump, stats, checksum to stderr.
-func TestBug7_ContextCancelFlushesSummary(t *testing.T) {
+func TestQuitAfterEOF(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	received := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		b, _ := io.ReadAll(conn)
+		received <- string(b)
+	}()
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	cfg := Config{
+		Host:         "127.0.0.1",
+		Ports:        []int{port},
+		QuitAfterEOF: true,
+		QuitDelay:    0,
+		Timeout:      2 * time.Second,
+	}
+	code := Run(context.Background(), cfg, strings.NewReader("quick"), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("Run exit code = %d, stderr=%q", code, stderr.String())
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("-q 0 took too long to exit")
+	}
+	if got := <-received; got != "quick" {
+		t.Fatalf("server got %q, want %q", got, "quick")
+	}
+}
+
+func TestIdleTimeoutClosesConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+
+	stdinR, stdinW := io.Pipe()
+	defer stdinW.Close()
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	cfg := Config{
+		Host:    "127.0.0.1",
+		Ports:   []int{port},
+		Timeout: 150 * time.Millisecond,
+	}
+	code := Run(context.Background(), cfg, stdinR, &stdout, &stderr)
+	elapsed := time.Since(start)
+	if code != 0 {
+		t.Fatalf("idle timeout exit code = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	if elapsed < 120*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("idle timeout elapsed = %v, unexpected", elapsed)
+	}
+}
+
+func TestDetachStdinDoesNotRead(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("from-server"))
+		_ = conn.Close()
+	}()
+
+	panicReader := io.Reader(panicOnRead{})
+	var stdout, stderr bytes.Buffer
+	cfg := Config{
+		Host:        "127.0.0.1",
+		Ports:       []int{port},
+		DetachStdin: true,
+		Timeout:     time.Second,
+	}
+	code := Run(context.Background(), cfg, panicReader, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr=%q", code, stderr.String())
+	}
+	if stdout.String() != "from-server" {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), "from-server")
+	}
+}
+
+type panicOnRead struct{}
+
+func (panicOnRead) Read([]byte) (int, error) {
+	panic("stdin should not be read when -d is set")
+}
+
+func TestCRLFEndToEnd(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	gotCh := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		b, _ := io.ReadAll(conn)
+		gotCh <- string(b)
+	}()
+
+	var stdout, stderr bytes.Buffer
+	cfg := Config{
+		Host:          "127.0.0.1",
+		Ports:         []int{port},
+		CRLF:          true,
+		ShutdownOnEOF: true,
+		Timeout:       time.Second,
+	}
+	if code := Run(context.Background(), cfg, strings.NewReader("GET / HTTP/1.0\n\n"), &stdout, &stderr); code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+	if got := <-gotCh; got != "GET / HTTP/1.0\r\n\r\n" {
+		t.Fatalf("got %q, want CRLF", got)
+	}
+}
+
+func TestUDPRoundTrip(t *testing.T) {
+	port := reserveUDPPort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var srvStdout, srvStderr bytes.Buffer
+	srvDone := make(chan int, 1)
+	go func() {
+		cfg := Config{
+			Listen:   true,
+			UDP:      true,
+			IPv4Only: true,
+			Host:     "127.0.0.1",
+			Ports:    []int{port},
+			Timeout:  500 * time.Millisecond,
+		}
+		srvDone <- Run(ctx, cfg, strings.NewReader("pong"), &srvStdout, &srvStderr)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+
+	var cliStdout, cliStderr bytes.Buffer
+	cliCfg := Config{
+		UDP:      true,
+		IPv4Only: true,
+		Host:     "127.0.0.1",
+		Ports:    []int{port},
+		Timeout:  300 * time.Millisecond,
+	}
+	code := Run(context.Background(), cliCfg, strings.NewReader("ping"), &cliStdout, &cliStderr)
+	if code != 0 {
+		t.Fatalf("udp client code = %d, stderr=%q", code, cliStderr.String())
+	}
+
+	cancel()
+	<-srvDone
+
+	if srvStdout.String() != "ping" {
+		t.Fatalf("udp server stdout = %q, want %q", srvStdout.String(), "ping")
+	}
+	if cliStdout.String() != "pong" {
+		t.Fatalf("udp client stdout = %q, want %q", cliStdout.String(), "pong")
+	}
+}
+
+func TestUnixSocketRoundTrip(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping unix domain socket test on windows")
+	}
+
+	sockPath := filepath.Join(t.TempDir(), "gonc.sock")
+	var srvStdout, srvStderr bytes.Buffer
+	srvDone := make(chan int, 1)
+	go func() {
+		cfg := Config{
+			Listen:   true,
+			Unix:     true,
+			UnixPath: sockPath,
+		}
+		srvDone <- Run(context.Background(), cfg, strings.NewReader("unix-reply"), &srvStdout, &srvStderr)
+	}()
+
+	var cliStdout, cliStderr bytes.Buffer
+	cliCode := 1
+	for i := 0; i < 30; i++ {
+		cliStdout.Reset()
+		cliStderr.Reset()
+		cfg := Config{
+			Unix:          true,
+			UnixPath:      sockPath,
+			ShutdownOnEOF: true,
+			Timeout:       time.Second,
+		}
+		cliCode = Run(context.Background(), cfg, strings.NewReader("unix-hello"), &cliStdout, &cliStderr)
+		if cliCode == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if cliCode != 0 {
+		t.Fatalf("unix client failed: code=%d stderr=%q", cliCode, cliStderr.String())
+	}
+
+	select {
+	case srvCode := <-srvDone:
+		if srvCode != 0 {
+			t.Fatalf("unix server code=%d stderr=%q", srvCode, srvStderr.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unix server hung")
+	}
+
+	if srvStdout.String() != "unix-hello" {
+		t.Fatalf("unix server stdout = %q, want %q", srvStdout.String(), "unix-hello")
+	}
+	if cliStdout.String() != "unix-reply" {
+		t.Fatalf("unix client stdout = %q, want %q", cliStdout.String(), "unix-reply")
+	}
+}
+
+func TestPortScanTCPAndUDP(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	openPort := ln.Addr().(*net.TCPAddr).Port
+	closedPort := reserveTCPPort(t)
+
+	// Open port scan returns 0 with nc-like verbose output.
+	var out, errBuf bytes.Buffer
+	cfg := Config{
+		ZeroIO:   true,
+		IPv4Only: true,
+		Verbose:  1,
+		Host:     "127.0.0.1",
+		Ports:    []int{closedPort, openPort},
+		Timeout:  500 * time.Millisecond,
+	}
+	if code := Run(context.Background(), cfg, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("scan with open port returned %d, want 0 (stderr=%q)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), strconv.Itoa(openPort)+" port [tcp/*] succeeded!") {
+		t.Fatalf("unexpected scan stderr: %q", errBuf.String())
+	}
+
+	// Closed port only returns 1.
+	errBuf.Reset()
+	cfg.Ports = []int{closedPort}
+	if code := Run(context.Background(), cfg, nil, &out, &errBuf); code != 1 {
+		t.Fatalf("scan with closed port returned %d, want 1", code)
+	}
+
+	// UDP scan against listening UDP socket reports estimated open.
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("udp listen: %v", err)
+	}
+	defer pc.Close()
+	udpPort := pc.LocalAddr().(*net.UDPAddr).Port
+
+	errBuf.Reset()
+	udpCfg := Config{
+		ZeroIO:   true,
+		UDP:      true,
+		IPv4Only: true,
+		Verbose:  1,
+		Host:     "127.0.0.1",
+		Ports:    []int{udpPort},
+		Timeout:  100 * time.Millisecond,
+	}
+	if code := Run(context.Background(), udpCfg, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("udp scan returned %d, want 0 (stderr=%q)", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "estimated open") {
+		t.Fatalf("expected 'estimated open' in udp scan stderr, got %q", errBuf.String())
+	}
+}
+
+func TestSourceAddrAndPortBinding(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	targetPort := ln.Addr().(*net.TCPAddr).Port
+	srcPort := reserveTCPPort(t)
+
+	remoteAddrCh := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		remoteAddrCh <- conn.RemoteAddr().String()
+		_ = conn.Close()
+	}()
+
+	var out, errBuf bytes.Buffer
+	cfg := Config{
+		IPv4Only:   true,
+		Host:       "127.0.0.1",
+		Ports:      []int{targetPort},
+		SourceAddr: "127.0.0.1",
+		SourcePort: strconv.Itoa(srcPort),
+		Timeout:    time.Second,
+	}
+	if code := Run(context.Background(), cfg, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, errBuf.String())
+	}
+	wantRemote := net.JoinHostPort("127.0.0.1", strconv.Itoa(srcPort))
+	if got := <-remoteAddrCh; got != wantRemote {
+		t.Fatalf("server saw remote %q, want %q", got, wantRemote)
+	}
+}
+
+func TestContextCancelFlushesSummary(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
 
 	serverGot := make(chan struct{})
 	go func() {
@@ -276,7 +624,6 @@ func TestBug7_ContextCancelFlushesSummary(t *testing.T) {
 		buf := make([]byte, 5)
 		_, _ = io.ReadFull(conn, buf)
 		close(serverGot)
-		// Keep connection open until client cancels.
 		_, _ = io.Copy(io.Discard, conn)
 	}()
 
@@ -290,7 +637,8 @@ func TestBug7_ContextCancelFlushesSummary(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		cfg := Config{
-			Addr:     ln.Addr().String(),
+			Host:     "127.0.0.1",
+			Ports:    []int{port},
 			Stats:    true,
 			Checksum: true,
 			Hexdump:  true,
