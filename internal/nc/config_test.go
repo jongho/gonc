@@ -114,12 +114,16 @@ func TestParseArgsFlagsAndLongOnlyExtensions(t *testing.T) {
 		t.Fatalf("long extensions not parsed: %+v", cfg)
 	}
 
-	// Old short flags -c and -x must no longer be accepted as go-nc extensions.
+	// Old short flag -c must not be accepted as --checksum, and -x is now proxy address (not hexdump).
 	if _, err := ParseArgs("gonc", []string{"-c", "127.0.0.1", "9000"}, &stderr); err == nil {
 		t.Fatal("expected -c to be rejected")
 	}
-	if _, err := ParseArgs("gonc", []string{"-x", "127.0.0.1", "9000"}, &stderr); err == nil {
-		t.Fatal("expected -x to be rejected in Stage 1")
+	cfgProxy, err := ParseArgs("gonc", []string{"-x", "127.0.0.1:1080", "127.0.0.1", "9000"}, &stderr)
+	if err != nil {
+		t.Fatalf("expected -x as proxy flag to succeed, got %v", err)
+	}
+	if cfgProxy.Hexdump || cfgProxy.ProxyAddr != "127.0.0.1:1080" || cfgProxy.ProxyProto != "5" {
+		t.Fatalf("unexpected -x config: %+v", cfgProxy)
 	}
 }
 
@@ -196,7 +200,7 @@ func TestParseArgsUnixAndHelp(t *testing.T) {
 	if !errors.Is(err, ErrHelp) {
 		t.Fatalf("err = %v, want ErrHelp", err)
 	}
-	if !strings.Contains(stderr.String(), "usage: gonc [-46CdhklNnUuvz]") {
+	if !strings.Contains(stderr.String(), "usage: gonc [-46CdhklNnrUuvz]") {
 		t.Fatalf("expected usage in stderr, got %q", stderr.String())
 	}
 }
@@ -208,10 +212,79 @@ func TestParseArgsNoArgsPrintsUsage(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUsage", err)
 	}
 	out := stderr.String()
-	if !strings.Contains(out, "usage: gonc [-46CdhklNnUuvz]") {
+	if !strings.Contains(out, "usage: gonc [-46CdhklNnrUuvz]") {
 		t.Fatalf("expected nc-style usage synopsis in stderr, got %q", out)
 	}
 	if strings.Contains(out, "Options:") {
 		t.Fatalf("no-arg usage should stay concise without full Options list, got %q", out)
+	}
+}
+
+func TestParseArgsStage2Options(t *testing.T) {
+	var stderr bytes.Buffer
+
+	// Default proxy port 1080 for SOCKS5 and 3128 for HTTP CONNECT.
+	cfg1, err := ParseArgs("gonc", []string{"-x", "127.0.0.1", "example.com", "80"}, &stderr)
+	if err != nil {
+		t.Fatalf("socks5 default port error: %v", err)
+	}
+	if cfg1.ProxyAddr != "127.0.0.1:1080" || cfg1.ProxyProto != "5" {
+		t.Fatalf("got %+v", cfg1)
+	}
+
+	cfg2, err := ParseArgs("gonc", []string{"-x", "[::1]", "-X", "connect", "-P", "alice:pw", "example.com", "443"}, &stderr)
+	if err != nil {
+		t.Fatalf("http connect default port error: %v", err)
+	}
+	if cfg2.ProxyAddr != "[::1]:3128" || cfg2.ProxyProto != "connect" || cfg2.ProxyUser != "alice:pw" {
+		t.Fatalf("got %+v", cfg2)
+	}
+
+	cfg3, err := ParseArgs("gonc", []string{
+		"-x", "127.0.0.1:9050", "-X", "4a", "-P", "bob",
+		"-I", "65536", "-O", "32768", "-T", "af21", "-M", "64", "-r", "-z",
+		"example.com", "80-82",
+	}, &stderr)
+	if err != nil {
+		t.Fatalf("stage2 combined error: %v", err)
+	}
+	if cfg3.ProxyProto != "4A" || cfg3.RecvBuf != 65536 || cfg3.SendBuf != 32768 || !cfg3.HasTOS || cfg3.TOS != 0x48 || cfg3.TTL != 64 || !cfg3.Randomize {
+		t.Fatalf("unexpected stage2 config: %+v", cfg3)
+	}
+
+	cfg4, err := ParseArgs("gonc", []string{"-u", "-W", "3", "-T", "0x10", "127.0.0.1", "9000"}, &stderr)
+	if err != nil {
+		t.Fatalf("udp -W -T hex error: %v", err)
+	}
+	if cfg4.RecvLimit != 3 || !cfg4.HasTOS || cfg4.TOS != 0x10 {
+		t.Fatalf("got %+v", cfg4)
+	}
+
+	invalid := []struct {
+		name string
+		args []string
+	}{
+		{"-X without -x", []string{"-X", "5", "127.0.0.1", "9000"}},
+		{"-P without -x", []string{"-P", "user", "127.0.0.1", "9000"}},
+		{"-x with -l", []string{"-l", "-x", "127.0.0.1:1080", "9000"}},
+		{"-x with -u", []string{"-u", "-x", "127.0.0.1:1080", "127.0.0.1", "9000"}},
+		{"-x with -U", []string{"-U", "-x", "127.0.0.1:1080", "/tmp/a.sock"}},
+		{"bad -X proto", []string{"-x", "127.0.0.1:1080", "-X", "http", "127.0.0.1", "9000"}},
+		{"bad -T keyword", []string{"-T", "bogus", "127.0.0.1", "9000"}},
+		{"-T out of range", []string{"-T", "0x100", "127.0.0.1", "9000"}},
+		{"-M zero", []string{"-M", "0", "127.0.0.1", "9000"}},
+		{"-M too large", []string{"-M", "256", "127.0.0.1", "9000"}},
+		{"-W without -u", []string{"-W", "2", "127.0.0.1", "9000"}},
+		{"negative -I", []string{"-I", "-1", "127.0.0.1", "9000"}},
+		{"negative -O", []string{"-O", "-1", "127.0.0.1", "9000"}},
+		{"negative -W", []string{"-u", "-W", "-1", "127.0.0.1", "9000"}},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			stderr.Reset()
+			if _, err := ParseArgs("gonc", tc.args, &stderr); err == nil {
+				t.Fatalf("expected error for %v, got nil", tc.args)
+			}
+		})
 	}
 }

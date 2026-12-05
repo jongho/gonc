@@ -22,8 +22,10 @@ var ErrUsage = errors.New("usage")
 func printUsageSynopsis(w io.Writer, prog string) {
 	pad := strings.Repeat(" ", len("usage: "))
 	indent := pad + strings.Repeat(" ", len(prog)+1)
-	fmt.Fprintf(w, "usage: %s [-46CdhklNnUuvz] [-i interval] [-p source_port]\n", prog)
-	fmt.Fprintf(w, "%s[-q seconds] [-s sourceaddr] [-w timeout]\n", indent)
+	fmt.Fprintf(w, "usage: %s [-46CdhklNnrUuvz] [-I length] [-i interval] [-M ttl]\n", prog)
+	fmt.Fprintf(w, "%s[-O length] [-P proxy_username] [-p source_port]\n", indent)
+	fmt.Fprintf(w, "%s[-q seconds] [-s sourceaddr] [-T keyword] [-W recvlimit]\n", indent)
+	fmt.Fprintf(w, "%s[-w timeout] [-X proxy_protocol] [-x proxy_address[:port]]\n", indent)
 	fmt.Fprintf(w, "%s[--checksum] [--stats] [--hexdump]\n", indent)
 	fmt.Fprintf(w, "%s[destination] [port]\n", indent)
 	fmt.Fprintf(w, "%s%s -l [options] [host] [port]\n", pad, prog)
@@ -60,6 +62,20 @@ type Config struct {
 	DetachStdin     bool
 	CRLF            bool
 	Interval        time.Duration
+	Randomize       bool
+	RecvLimit       int
+
+	// Proxy options (Stage 2)
+	ProxyAddr  string
+	ProxyProto string
+	ProxyUser  string
+
+	// Socket options (Stage 2)
+	RecvBuf int
+	SendBuf int
+	TOS     int
+	HasTOS  bool
+	TTL     int
 
 	// Output and go-nc extensions (long options only)
 	Verbose  int
@@ -74,6 +90,8 @@ func ParseArgs(prog string, args []string, stderr io.Writer) (Config, error) {
 	var timeoutSec int
 	var intervalSec int
 	var quitSec int
+	var tosStr string
+	var ttlVal int
 
 	fs := pflag.NewFlagSet(prog, pflag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -96,6 +114,17 @@ func ParseArgs(prog string, args []string, stderr io.Writer) (Config, error) {
 	fs.BoolVarP(&cfg.DetachStdin, "detach", "d", false, "Do not read from stdin")
 	fs.BoolVarP(&cfg.CRLF, "crlf", "C", false, "Send CRLF as line-ending")
 	fs.IntVarP(&intervalSec, "interval", "i", 0, "Delay interval for lines sent and ports scanned in seconds")
+
+	// OpenBSD nc 2nd-stage flags
+	fs.StringVarP(&cfg.ProxyAddr, "proxy", "x", "", "Specify proxy address and optional port (addr[:port])")
+	fs.StringVarP(&cfg.ProxyProto, "proxy-type", "X", "", `Proxy protocol: "4", "4A", "5" (SOCKS), or "connect" (HTTP)`)
+	fs.StringVarP(&cfg.ProxyUser, "proxy-user", "P", "", "Username (or user:pass) for proxy authentication")
+	fs.IntVarP(&cfg.RecvBuf, "recv-buf", "I", 0, "TCP receive buffer length in bytes")
+	fs.IntVarP(&cfg.SendBuf, "send-buf", "O", 0, "TCP send buffer length in bytes")
+	fs.StringVarP(&tosStr, "tos", "T", "", "IP Type of Service / DSCP keyword or numeric value")
+	fs.IntVarP(&ttlVal, "ttl", "M", 0, "Outgoing IPv4 TTL / IPv6 Hop Limit (1-255)")
+	fs.BoolVarP(&cfg.Randomize, "randomize", "r", false, "Randomize remote port order")
+	fs.IntVarP(&cfg.RecvLimit, "recv-limit", "W", 0, "Terminate after receiving n UDP packets")
 
 	// go-nc unique extensions (long options only)
 	fs.BoolVar(&cfg.Checksum, "checksum", false, "Print SHA-256 checksum of traffic to stderr")
@@ -155,6 +184,63 @@ func ParseArgs(prog string, args []string, stderr io.Writer) (Config, error) {
 		if cfg.SourcePort != "" {
 			return Config{}, errors.New("cannot use -p with -U")
 		}
+		if cfg.ProxyAddr != "" {
+			return Config{}, errors.New("cannot use -x with -U")
+		}
+	}
+
+	// Validate Stage 2 options.
+	if cfg.RecvBuf < 0 {
+		return Config{}, errors.New("-I receive buffer length must be non-negative")
+	}
+	if cfg.SendBuf < 0 {
+		return Config{}, errors.New("-O send buffer length must be non-negative")
+	}
+	if cfg.RecvLimit < 0 {
+		return Config{}, errors.New("-W receive limit must be non-negative")
+	}
+	if cfg.RecvLimit > 0 && !cfg.UDP {
+		return Config{}, errors.New("must use -u with -W")
+	}
+	if fs.Changed("ttl") {
+		if ttlVal < 1 || ttlVal > 255 {
+			return Config{}, errors.New("-M TTL must be between 1 and 255")
+		}
+		cfg.TTL = ttlVal
+	}
+	if tosStr != "" {
+		tos, err := parseTOS(tosStr)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.TOS = tos
+		cfg.HasTOS = true
+	}
+
+	if cfg.ProxyAddr == "" {
+		if cfg.ProxyProto != "" {
+			return Config{}, errors.New("must specify -x with -X")
+		}
+		if cfg.ProxyUser != "" {
+			return Config{}, errors.New("must specify -x with -P")
+		}
+	} else {
+		if cfg.Listen {
+			return Config{}, errors.New("cannot use -x with -l")
+		}
+		if cfg.UDP {
+			return Config{}, errors.New("cannot use -x with -u")
+		}
+		proto, err := normalizeProxyProto(cfg.ProxyProto)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.ProxyProto = proto
+		addr, err := normalizeProxyAddr(cfg.ProxyAddr, cfg.ProxyProto, cfg.NumericOnly)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.ProxyAddr = addr
 	}
 
 	pos := fs.Args()
@@ -424,4 +510,102 @@ func (cfg Config) portLookupProto() string {
 		return "udp"
 	}
 	return "tcp"
+}
+
+func normalizeProxyProto(proto string) (string, error) {
+	if proto == "" {
+		return "5", nil
+	}
+	switch strings.ToLower(proto) {
+	case "4":
+		return "4", nil
+	case "4a":
+		return "4A", nil
+	case "5":
+		return "5", nil
+	case "connect":
+		return "connect", nil
+	default:
+		return "", fmt.Errorf("unsupported proxy protocol %q (expected 4, 4A, 5, or connect)", proto)
+	}
+}
+
+func normalizeProxyAddr(raw, proto string, numericOnly bool) (string, error) {
+	defaultPort := "1080"
+	if proto == "connect" {
+		defaultPort = "3128"
+	}
+
+	var host, portStr string
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		// Bracketed IPv6 literal without port: [::1]
+		host = raw[1 : len(raw)-1]
+		portStr = defaultPort
+	} else if h, p, err := net.SplitHostPort(raw); err == nil {
+		host = h
+		portStr = p
+	} else if strings.Count(raw, ":") > 1 {
+		// Bare IPv6 literal without port: ::1
+		host = raw
+		portStr = defaultPort
+	} else {
+		host = raw
+		portStr = defaultPort
+	}
+
+	if host == "" {
+		return "", fmt.Errorf("invalid proxy address %q", raw)
+	}
+	if numericOnly {
+		if err := validateNumericAddr(host); err != nil {
+			return "", fmt.Errorf("invalid -x proxy address with -n: %w", err)
+		}
+	}
+	port, err := parseSinglePort(portStr, "tcp", numericOnly, false)
+	if err != nil {
+		return "", fmt.Errorf("invalid -x proxy port: %w", err)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port)), nil
+}
+
+var tosKeywords = map[string]int{
+	"lowdelay":    0x10,
+	"throughput":  0x08,
+	"reliability": 0x04,
+	"lowcost":     0x02,
+	"critical":    0xa0,
+	"inetcontrol": 0xc0,
+	"netcontrol":  0xe0,
+	"cs0":         0x00,
+	"cs1":         0x20,
+	"cs2":         0x40,
+	"cs3":         0x60,
+	"cs4":         0x80,
+	"cs5":         0xa0,
+	"cs6":         0xc0,
+	"cs7":         0xe0,
+	"af11":        0x28,
+	"af12":        0x30,
+	"af13":        0x38,
+	"af21":        0x48,
+	"af22":        0x50,
+	"af23":        0x58,
+	"af31":        0x68,
+	"af32":        0x70,
+	"af33":        0x78,
+	"af41":        0x88,
+	"af42":        0x90,
+	"af43":        0x98,
+	"ef":          0xb8,
+}
+
+func parseTOS(s string) (int, error) {
+	if v, ok := tosKeywords[strings.ToLower(s)]; ok {
+		return v, nil
+	}
+	n, err := strconv.ParseInt(s, 0, 16)
+	if err != nil || n < 0 || n > 0xff {
+		return 0, fmt.Errorf("invalid -T TOS keyword or value %q", s)
+	}
+	return int(n), nil
 }

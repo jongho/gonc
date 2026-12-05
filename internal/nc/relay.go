@@ -139,6 +139,31 @@ func relayConn(ctx context.Context, cfg Config, conn net.Conn, stdin io.Reader, 
 		if touch != nil {
 			dst = &activityWriter{dst: dst, onWrite: touch}
 		}
+		if cfg.UDP && cfg.RecvLimit > 0 {
+			packets := 0
+			for {
+				n, rerr := conn.Read(buf)
+				if n > 0 {
+					if _, werr := dst.Write(buf[:n]); werr != nil {
+						rxDone <- werr
+						return
+					}
+					packets++
+					if packets >= cfg.RecvLimit {
+						rxDone <- nil
+						return
+					}
+				}
+				if rerr != nil {
+					if errors.Is(rerr, io.EOF) {
+						rxDone <- nil
+						return
+					}
+					rxDone <- rerr
+					return
+				}
+			}
+		}
 		_, err := io.CopyBuffer(dst, conn, buf)
 		rxDone <- err
 	}()
@@ -307,6 +332,7 @@ func relayPacketConn(ctx context.Context, cfg Config, pc net.PacketConn, stdin i
 	rxDone := make(chan error, 1)
 	go func() {
 		buf := make([]byte, udpBufSize)
+		packets := 0
 		for {
 			n, from, err := pc.ReadFrom(buf)
 			if n > 0 {
@@ -339,6 +365,11 @@ func relayPacketConn(ctx context.Context, cfg Config, pc net.PacketConn, stdin i
 				}
 				if werr != nil {
 					rxDone <- werr
+					return
+				}
+				packets++
+				if cfg.RecvLimit > 0 && packets >= cfg.RecvLimit {
+					rxDone <- nil
 					return
 				}
 			}
