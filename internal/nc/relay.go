@@ -2,160 +2,188 @@ package nc
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
-	"time"
+	"sync/atomic"
 )
 
-const defaultBufSize = 4 * 1024 * 1024
+const copyBufSize = 32 * 1024
 
-type copyResult struct {
-	err error
-	str string
+type closeWriter interface {
+	CloseWrite() error
 }
-
-type nopWriteCloser struct {
-	io.Writer
-}
-
-func (nopWriteCloser) Close() error { return nil }
 
 // Run executes gonc using the given configuration and I/O streams.
-func Run(_ context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
+// Returns 0 on success and 1 on failure.
+func Run(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
+	errOut := newSyncWriter(stderr)
 	verbose := func(format string, v ...any) {
 		if cfg.Verbose {
-			fmt.Fprintf(stderr, format, v...)
+			fmt.Fprintf(errOut, format, v...)
 		}
 	}
 
 	var conn net.Conn
 	var err error
-	ch := make(chan copyResult, 2)
 
 	if cfg.Listen {
 		verbose("Listening on %s...\n", cfg.Addr)
-		ln, err := net.Listen("tcp", cfg.Addr)
+		var lc net.ListenConfig
+		ln, err := lc.Listen(ctx, "tcp", cfg.Addr)
 		if err != nil {
-			fmt.Fprintf(stderr, "Can't listen on %s: %s\n", cfg.Addr, err)
+			if ctx.Err() != nil {
+				return 0
+			}
+			fmt.Fprintf(errOut, "Can't listen on %s: %s\n", cfg.Addr, err)
 			return 1
 		}
 		defer ln.Close()
 
+		stopWatch := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = ln.Close()
+			case <-stopWatch:
+			}
+		}()
+
 		conn, err = ln.Accept()
+		close(stopWatch)
 		if err != nil {
-			fmt.Fprintf(stderr, "Can't accept on %s: %s\n", cfg.Addr, err)
+			if ctx.Err() != nil {
+				return 0
+			}
+			fmt.Fprintf(errOut, "Can't accept on %s: %s\n", cfg.Addr, err)
 			return 1
 		}
-		peer := conn.RemoteAddr().String()
-		verbose("Accepted from %s\n", peer)
-
-		go countingIO(cfg, peer, conn, stdout, stderr, "from", ch)
-		go countingIO(cfg, peer, stdin, conn, stderr, "to", ch)
+		verbose("Accepted from %s\n", conn.RemoteAddr().String())
 	} else {
 		verbose("Connecting to %s...\n", cfg.Addr)
-		if cfg.Timeout == 0 {
-			conn, err = net.Dial("tcp", cfg.Addr)
-		} else {
-			conn, err = net.DialTimeout("tcp", cfg.Addr, cfg.Timeout)
-		}
+		dialer := net.Dialer{Timeout: cfg.Timeout}
+		conn, err = dialer.DialContext(ctx, "tcp", cfg.Addr)
 		if err != nil {
-			fmt.Fprintf(stderr, "Can't connect to %s: %s\n", cfg.Addr, err)
+			if ctx.Err() != nil {
+				return 0
+			}
+			fmt.Fprintf(errOut, "Can't connect to %s: %s\n", cfg.Addr, err)
 			return 1
 		}
 		verbose("Connection to %s succeeded!\n", cfg.Addr)
-
-		peer := conn.RemoteAddr().String()
-		go countingIO(cfg, peer, stdin, conn, stderr, "to", ch)
-		go countingIO(cfg, peer, conn, stdout, stderr, "from", ch)
 	}
 
-	var results [2]copyResult
-	for i := 0; i < 2; i++ {
-		results[i] = <-ch
+	if err := relayConn(ctx, cfg, conn, stdin, stdout, errOut); err != nil {
+		fmt.Fprintf(errOut, "%s\n", err)
+		return 1
 	}
-	close(ch)
-	_ = conn.Close()
-
-	errCode := 0
-	for _, r := range results {
-		if r.err != nil {
-			fmt.Fprintf(stderr, "%s", r.err)
-			errCode++
-		} else if r.str != "" {
-			fmt.Fprintf(stdout, "%s", r.str)
-		}
-	}
-	return errCode
+	return 0
 }
 
-func countingIO(cfg Config, addr string, rd io.Reader, wr io.Writer, stderr io.Writer, dir string, ch chan<- copyResult) {
-	var n uint64
-	var dumper io.WriteCloser
+// relayConn performs bidirectional relay between stdin/stdout and conn,
+// enforcing OpenBSD nc termination semantics and reporting summaries to stderr.
+func relayConn(ctx context.Context, cfg Config, conn net.Conn, stdin io.Reader, stdout, stderr io.Writer) error {
+	peer := conn.RemoteAddr().String()
 
-	h := sha256.New()
-	b := make([]byte, defaultBufSize)
-
+	var dumper *sharedHexDumper
+	var txHex, rxHex *hexStream
 	if cfg.Hexdump {
-		dumper = hex.Dumper(stderr)
-	} else {
-		dumper = nopWriteCloser{io.Discard}
+		dumper = newSharedHexDumper(stderr)
+		txHex = dumper.NewStream('>')
+		rxHex = dumper.NewStream('<')
 	}
 
-	var tot time.Duration
-	st := time.Now()
-	for {
-		m, err := rd.Read(b)
-		if m == 0 || err == io.EOF {
+	txMeter := newMeter("to", peer, cfg.Checksum, txHex)
+	rxMeter := newMeter("from", peer, cfg.Checksum, rxHex)
+
+	var closing atomic.Bool
+	closeConn := func() {
+		closing.Store(true)
+		_ = conn.Close()
+	}
+
+	stopCtxWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			closeConn()
+		case <-stopCtxWatch:
+		}
+	}()
+
+	rxDone := make(chan error, 1)
+	go func() {
+		buf := make([]byte, copyBufSize)
+		dst := &meteredWriter{dst: stdout, meter: rxMeter}
+		_, err := io.CopyBuffer(dst, conn, buf)
+		rxDone <- err
+	}()
+
+	txDone := make(chan error, 1)
+	go func() {
+		buf := make([]byte, copyBufSize)
+		dst := &meteredWriter{dst: conn, meter: txMeter}
+		_, err := io.CopyBuffer(dst, stdin, buf)
+		if err == nil && cfg.ShutdownOnEOF {
+			if cw, ok := conn.(closeWriter); ok {
+				_ = cw.CloseWrite()
+			}
+		}
+		txDone <- err
+	}()
+
+	var relayErr error
+	rxFinished := false
+	txFinished := false
+
+	for !rxFinished {
+		if txFinished {
+			err := <-rxDone
+			rxFinished = true
+			if err != nil && !closing.Load() && ctx.Err() == nil {
+				relayErr = err
+			}
 			break
-		} else if err != nil {
-			if cfg.Verbose {
-				fmt.Fprintf(stderr, "%s %s: ERROR %s\n", dir, addr, err)
+		}
+		select {
+		case err := <-rxDone:
+			rxFinished = true
+			if err != nil && !closing.Load() && ctx.Err() == nil {
+				relayErr = err
 			}
-			ch <- copyResult{err: err}
-			return
-		}
-
-		n += uint64(m)
-		z, err := wr.Write(b[:m])
-		if err != nil {
-			ch <- copyResult{err: err}
-			return
-		}
-		if m != z {
-			ch <- copyResult{
-				err: fmt.Errorf("partial write %s %s: exp %d, saw %d", dir, addr, m, z),
+		case err := <-txDone:
+			txFinished = true
+			if err != nil && !closing.Load() && ctx.Err() == nil {
+				relayErr = err
+				closeConn()
 			}
-			return
 		}
-
-		en := time.Now()
-		tot += en.Sub(st)
-		st = en
-
-		h.Write(b[:m])
-		_, _ = dumper.Write(b[:m])
 	}
 
-	_ = dumper.Close()
+	close(stopCtxWatch)
+	closeConn()
 
-	var msg string
-	if cfg.Stats {
-		if cfg.Verbose {
-			fmt.Fprintf(stderr, "%d bytes %s %s in %3.2f s\n", n, dir, addr, float64(tot)/1.0e9)
-		}
-		sz, units := human(n)
-		speed := (sz * float64(time.Second)) / float64(tot)
-		msg += fmt.Sprintf("%4.1f %s (%4.1f %s/s) %s %s", sz, units, speed, units, dir, addr)
-	}
-	if cfg.Checksum {
-		if len(msg) > 0 {
-			msg += " "
-		}
-		msg += fmt.Sprintf("(%x)", h.Sum(nil))
+	// Drain rxDone if we broke out due to a tx error.
+	if !rxFinished {
+		<-rxDone
 	}
 
-	ch <- copyResult{err: nil, str: msg}
+	if dumper != nil {
+		dumper.Close()
+	}
+
+	if cfg.Stats || cfg.Checksum {
+		if line := txMeter.Snapshot().FormatSummary(cfg.Stats, cfg.Checksum); line != "" {
+			fmt.Fprintln(stderr, line)
+		}
+		if line := rxMeter.Snapshot().FormatSummary(cfg.Stats, cfg.Checksum); line != "" {
+			fmt.Fprintln(stderr, line)
+		}
+	}
+
+	if errors.Is(relayErr, net.ErrClosed) && (closing.Load() || ctx.Err() != nil) {
+		return nil
+	}
+	return relayErr
 }

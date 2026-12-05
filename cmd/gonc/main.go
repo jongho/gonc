@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/jongho/go-nc/internal/nc"
 )
@@ -20,5 +22,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", prog, err)
 		os.Exit(1)
 	}
-	os.Exit(nc.Run(context.Background(), cfg, os.Stdin, os.Stdout, os.Stderr))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	os.Exit(nc.Run(ctx, cfg, os.Stdin, os.Stdout, os.Stderr))
 }
