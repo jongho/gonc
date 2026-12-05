@@ -3,6 +3,7 @@ package nc
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"time"
 )
@@ -63,7 +64,13 @@ func (c *crlfReader) Read(p []byte) (int, error) {
 	return 0, err
 }
 
-// intervalReader delivers input line-by-line, sleeping interval between consecutive lines.
+// maxIntervalLine caps how much -i buffers while looking for a newline, so input
+// without newlines (binary data) is sent in bounded pieces instead of being held until EOF.
+const maxIntervalLine = 64 * 1024
+
+// intervalReader delivers input line-by-line (lines longer than maxIntervalLine are
+// split), sleeping interval between consecutive lines. Like OpenBSD nc -i, but only
+// for lines sent; received data is not delayed.
 type intervalReader struct {
 	ctx      context.Context
 	br       *bufio.Reader
@@ -75,7 +82,7 @@ type intervalReader struct {
 func newIntervalReader(ctx context.Context, r io.Reader, interval time.Duration) *intervalReader {
 	return &intervalReader{
 		ctx:      ctx,
-		br:       bufio.NewReader(r),
+		br:       bufio.NewReaderSize(r, maxIntervalLine),
 		interval: interval,
 	}
 }
@@ -87,10 +94,14 @@ func (ir *intervalReader) Read(p []byte) (int, error) {
 		return n, nil
 	}
 
-	line, err := ir.br.ReadBytes('\n')
-	if len(line) == 0 {
+	slice, err := ir.br.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		err = nil // a full buffer without newline is sent as one piece
+	}
+	if len(slice) == 0 {
 		return 0, err
 	}
+	line := append([]byte(nil), slice...)
 
 	if ir.sentOne && ir.interval > 0 {
 		timer := time.NewTimer(ir.interval)

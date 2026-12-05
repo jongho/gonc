@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"syscall"
 	"time"
 )
 
@@ -84,10 +83,7 @@ func probeUDP(ctx context.Context, cfg Config, port int) (bool, error) {
 	}
 	defer conn.Close()
 
-	wait := cfg.Timeout
-	if wait <= 0 || wait > defaultUDPProbeWait {
-		wait = defaultUDPProbeWait
-	}
+	wait := udpProbeWait(cfg.Timeout)
 
 	if _, err := conn.Write([]byte{0}); err != nil {
 		return false, err
@@ -103,8 +99,15 @@ func probeUDP(ctx context.Context, cfg Config, port int) (bool, error) {
 	if errors.As(err, &ne) && ne.Timeout() {
 		return true, nil
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return false, err
-	}
+	// ICMP port unreachable (ECONNREFUSED) and other errors mean closed.
 	return false, err
+}
+
+// udpProbeWait is how long a UDP probe waits for an ICMP error: -w when given,
+// otherwise a short default.
+func udpProbeWait(timeout time.Duration) time.Duration {
+	if timeout > 0 {
+		return timeout
+	}
+	return defaultUDPProbeWait
 }
