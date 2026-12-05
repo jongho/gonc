@@ -72,7 +72,7 @@ func orderedPorts(ports []int, randomize bool) []int {
 	return out
 }
 
-func runClient(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
+func runClient(ctx context.Context, cfg Config, pump *stdinPump, stdout, stderr io.Writer) int {
 	if cfg.Unix {
 		conn, err := dialTarget(ctx, cfg, 0)
 		if err != nil {
@@ -85,7 +85,7 @@ func runClient(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr 
 		if cfg.Verbose >= 1 {
 			fmt.Fprintf(stderr, "Connection to %s succeeded!\n", cfg.UnixPath)
 		}
-		if err := relayConn(ctx, cfg, conn, stdin, stdout, stderr); err != nil {
+		if err := relayConn(ctx, cfg, conn, pump, stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "%s\n", err)
 			return 1
 		}
@@ -116,7 +116,7 @@ func runClient(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr 
 		if cfg.Verbose >= 2 {
 			fmt.Fprintf(stderr, "Local %s -> Remote %s\n", conn.LocalAddr(), conn.RemoteAddr())
 		}
-		if err := relayConn(ctx, cfg, conn, stdin, stdout, stderr); err != nil {
+		if err := relayConn(ctx, cfg, conn, pump, stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "%s\n", err)
 			exitCode = 1
 		}
