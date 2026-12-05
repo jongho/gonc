@@ -1,4 +1,4 @@
-module github.com/jongho/go-nc
+module github.com/jongho/gonc
 
 go 1.24
 

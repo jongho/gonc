@@ -39,7 +39,7 @@ jobs:
             local out="$4"
             echo "Building ${out} (${goos}/${goarch}${goarm:+v$goarm})..."
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOARM="$goarm" \
-              go build -trimpath -ldflags="-s -w" -o "dist/${out}" ./cmd/gonc
+              go build -trimpath -ldflags="-s -w" -o "dist/${out}" .
             if [ "$goos" = "linux" ]; then
               file "dist/${out}" | grep -q "statically linked"
             fi

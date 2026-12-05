@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/jongho/go-nc/internal/nc"
+	"github.com/jongho/gonc/internal/nc"
 )
 
 func main() {
