@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -112,20 +111,65 @@ func handshakeHTTPConnect(conn net.Conn, targetHost string, targetPort int, prox
 	}
 
 	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	statusCode, statusText, err := readHTTPConnectResponse(br)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP CONNECT read response: %w", err)
 	}
-	_ = resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP CONNECT failed: %s", resp.Status)
+	if statusCode < 200 || statusCode >= 300 {
+		return nil, fmt.Errorf("HTTP CONNECT failed: %s", statusText)
 	}
 
 	if br.Buffered() > 0 {
 		return &bufferedConn{Conn: conn, br: br}, nil
 	}
 	return conn, nil
+}
+
+const maxHTTPConnectHeaderLines = 128
+
+func readHTTPConnectResponse(br *bufio.Reader) (int, string, error) {
+	statusLine, err := readHTTPLine(br)
+	if err != nil {
+		return 0, "", err
+	}
+
+	proto, rest, ok := strings.Cut(statusLine, " ")
+	if !ok || !strings.HasPrefix(proto, "HTTP/") {
+		return 0, "", fmt.Errorf("malformed status line %q", statusLine)
+	}
+	rest = strings.TrimLeft(rest, " ")
+	codeStr, _, _ := strings.Cut(rest, " ")
+	if len(codeStr) != 3 {
+		return 0, "", fmt.Errorf("invalid status code in %q", statusLine)
+	}
+	code, err := strconv.Atoi(codeStr)
+	if err != nil || code < 100 || code > 599 {
+		return 0, "", fmt.Errorf("invalid status code %q", codeStr)
+	}
+
+	for i := 0; i < maxHTTPConnectHeaderLines; i++ {
+		line, err := readHTTPLine(br)
+		if err != nil {
+			return 0, "", err
+		}
+		if line == "" {
+			return code, rest, nil
+		}
+	}
+	return 0, "", errors.New("too many response header lines")
+}
+
+func readHTTPLine(br *bufio.Reader) (string, error) {
+	raw, err := br.ReadSlice('\n')
+	if err != nil {
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return "", errors.New("response header line too long")
+		}
+		return "", err
+	}
+	line := strings.TrimSuffix(string(raw), "\n")
+	line = strings.TrimSuffix(line, "\r")
+	return line, nil
 }
 
 func handshakeSOCKS4(ctx context.Context, conn net.Conn, targetHost string, targetPort int, user string, allow4A, numericOnly bool) error {
