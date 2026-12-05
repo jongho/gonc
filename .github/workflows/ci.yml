@@ -8,12 +8,17 @@ on:
 
 jobs:
   test:
+    # "1.24" checks the minimum version in go.mod; "stable" is the current release.
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ["1.24", "stable"]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: ${{ matrix.go-version }}
       - run: go vet ./...
       - run: go test -race -v ./...
       - run: CGO_ENABLED=0 go test ./...
@@ -42,10 +47,10 @@ jobs:
             goarch: amd64
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: stable
       - name: Build static binary (${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm }})
         env:
           CGO_ENABLED: "0"
