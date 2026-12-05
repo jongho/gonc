@@ -18,7 +18,9 @@ Download a standalone static binary (zero runtime library dependencies) from [Gi
 curl -fsSL https://github.com/jongho/gonc/releases/latest/download/gonc-linux-amd64 -o gonc
 chmod +x gonc
 ./gonc -h
+```
 
+```bash
 # macOS (Apple Silicon)
 curl -fsSL https://github.com/jongho/gonc/releases/latest/download/gonc-darwin-arm64 -o gonc
 chmod +x gonc
@@ -175,6 +177,80 @@ gonc -x 127.0.0.1:3128 -X connect -P user:pass example.com 443
 
 ```bash
 echo "hello" | gonc -N --hexdump 127.0.0.1 9000
+```
+
+---
+
+## 고급 활용법 / Advanced Usage
+
+`iperf`, `curl`, 전용 디버거 등이 없는 최소 환경·컨테이너에서도 `gonc` 하나로 여러 네트워크 작업을 처리할 수 있습니다.
+
+### 1. `iperf` 없이 간이 네트워크 속도 측정 (`--stats`, `-I`, `-O`)
+
+수신 측에서 데이터를 `/dev/null`로 흘려보내고, 송신 측에서 `/dev/zero`를 일정량 보내 TCP 처리량을 측정합니다.
+
+```bash
+# 수신 서버
+gonc -l -p 9000 --stats > /dev/null
+```
+
+```bash
+# 송신 클라이언트 (100 MiB 전송 후 종료)
+dd if=/dev/zero bs=1M count=100 2>/dev/null | gonc -N --stats 192.0.2.10 9000
+
+# 소켓 버퍼 크기를 늘려 비교 측정
+dd if=/dev/zero bs=1M count=100 2>/dev/null | gonc -N -O 262144 --stats 192.0.2.10 9000
+```
+
+### 2. 임시 파일 없는 디렉터리 실시간 전송 + 무결성 검증 (`--checksum`)
+
+체크섬과 통계는 `stderr`로만 출력되므로 `stdout`의 압축 스트림을 깨지 않고 바로 `tar`로 풀면서 양쪽 SHA-256 일치 여부를 확인할 수 있습니다.
+
+```bash
+# 수신 서버 (수신 즉시 압축 해제)
+gonc -l -p 9090 --checksum --stats | tar xzf - -C /dst/dir
+```
+
+```bash
+# 송신 클라이언트
+tar czf - -C /src/dir . | gonc -N --checksum --stats 192.0.2.10 9090
+```
+
+### 3. SSH `ProxyCommand`로 SOCKS5 / HTTP 프록시 경유 접속 (`-x`, `-X`)
+
+방화벽 내부의 SOCKS5 또는 HTTP CONNECT 프록시를 통해 외부·내부 SSH 서버에 바로 접속할 수 있습니다.
+
+```bash
+# SOCKS5 프록시 경유
+ssh -o ProxyCommand="gonc -x 127.0.0.1:1080 -X 5 %h %p" user@target.example.com
+
+# HTTP CONNECT 프록시 경유 (인증 포함)
+ssh -o ProxyCommand="gonc -x proxy.corp.local:3128 -X connect -P user:pass %h %p" user@target.example.com
+```
+
+### 4. 프로토콜 원문 디버깅 및 요청 패킷 덤프 (`-C`, `-d`, `--hexdump`)
+
+전용 클라이언트 없이 Redis·SMTP·HTTP 같은 텍스트/바이너리 프로토콜을 직접 테스트하거나, 클라이언트가 보내는 원본 요청 바이트를 방향(`>`/`<`)과 함께 확인할 수 있습니다.
+
+```bash
+# Redis 서버에 직접 명령 전송 및 왕복 패킷 hexdump 확인
+printf "PING\nINFO server\nQUIT\n" | gonc -C -N --hexdump 127.0.0.1 6379
+
+# 로컬 8080 포트로 들어오는 클라이언트 요청 원문만 hex로 관찰
+gonc -l -p 8080 -d --hexdump > /dev/null
+```
+
+### 5. 배포 스크립트 포트 대기 및 1회용 간이 HTTP 응답 서버 (`-z`, `-q`)
+
+CI·컨테이너 시작 스크립트에서 DB/API 포트가 열릴 때까지 기다리거나, 헬스체크·웹훅 확인용 임시 HTTP 응답을 바로 띄울 수 있습니다.
+
+```bash
+# 대상 포트(예: PostgreSQL 5432)가 열릴 때까지 대기
+until gonc -z -w 1 127.0.0.1 5432; do sleep 1; done
+echo "Service is ready!"
+
+# 1회용 간이 HTTP 200 응답 서버 (응답 전송 후 1초 뒤 종료)
+printf "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok\n" | gonc -l -p 8080 -q 1
 ```
 
 ---
