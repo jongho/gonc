@@ -236,8 +236,11 @@ func TestParseArgsStage2Options(t *testing.T) {
 	if err != nil {
 		t.Fatalf("http connect default port error: %v", err)
 	}
-	if cfg2.ProxyAddr != "[::1]:3128" || cfg2.ProxyProto != "connect" || cfg2.ProxyUser != "alice:pw" {
+	if cfg2.ProxyAddr != "[::1]:3128" || cfg2.ProxyProto != "connect" || cfg2.ProxyUser != "alice" || cfg2.ProxyPass != "pw" {
 		t.Fatalf("got %+v", cfg2)
+	}
+	if !strings.Contains(stderr.String(), "warning: password given with -P") {
+		t.Fatalf("expected -P password warning, stderr=%q", stderr.String())
 	}
 
 	cfg3, err := ParseArgs("gonc", []string{
@@ -286,5 +289,28 @@ func TestParseArgsStage2Options(t *testing.T) {
 				t.Fatalf("expected error for %v, got nil", tc.args)
 			}
 		})
+	}
+}
+
+func TestParseArgsProxyPasswordFromEnv(t *testing.T) {
+	orig := getenv
+	defer func() { getenv = orig }()
+	getenv = func(key string) string {
+		if key == ProxyPasswordEnv {
+			return "from-env"
+		}
+		return ""
+	}
+
+	var stderr bytes.Buffer
+	cfg, err := ParseArgs("gonc", []string{"-x", "127.0.0.1:3128", "-X", "connect", "-P", "alice", "example.com", "443"}, &stderr)
+	if err != nil {
+		t.Fatalf("ParseArgs error: %v", err)
+	}
+	if cfg.ProxyUser != "alice" || cfg.ProxyPass != "from-env" {
+		t.Fatalf("got user=%q pass=%q", cfg.ProxyUser, cfg.ProxyPass)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %q", stderr.String())
 	}
 }

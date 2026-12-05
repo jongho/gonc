@@ -64,7 +64,7 @@ func dialViaProxy(ctx context.Context, cfg Config, targetHost string, targetPort
 	var resultConn net.Conn
 	switch cfg.ProxyProto {
 	case "connect":
-		resultConn, err = handshakeHTTPConnect(conn, targetHost, targetPort, cfg.ProxyUser)
+		resultConn, err = handshakeHTTPConnect(conn, targetHost, targetPort, cfg.ProxyUser, cfg.ProxyPass)
 	case "4":
 		err = handshakeSOCKS4(ctx, conn, targetHost, targetPort, cfg.ProxyUser, false, cfg.NumericOnly)
 		resultConn = conn
@@ -72,7 +72,7 @@ func dialViaProxy(ctx context.Context, cfg Config, targetHost string, targetPort
 		err = handshakeSOCKS4(ctx, conn, targetHost, targetPort, cfg.ProxyUser, true, cfg.NumericOnly)
 		resultConn = conn
 	case "5":
-		err = handshakeSOCKS5(conn, targetHost, targetPort, cfg.ProxyUser)
+		err = handshakeSOCKS5(conn, targetHost, targetPort, cfg.ProxyUser, cfg.ProxyPass)
 		resultConn = conn
 	default:
 		err = fmt.Errorf("unsupported proxy protocol %q", cfg.ProxyProto)
@@ -90,17 +90,14 @@ func dialViaProxy(ctx context.Context, cfg Config, targetHost string, targetPort
 	return resultConn, nil
 }
 
-func handshakeHTTPConnect(conn net.Conn, targetHost string, targetPort int, proxyUser string) (net.Conn, error) {
+func handshakeHTTPConnect(conn net.Conn, targetHost string, targetPort int, proxyUser, proxyPass string) (net.Conn, error) {
 	authority := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
 
 	var req strings.Builder
 	fmt.Fprintf(&req, "CONNECT %s HTTP/1.1\r\n", authority)
 	fmt.Fprintf(&req, "Host: %s\r\n", authority)
 	if proxyUser != "" {
-		cred := proxyUser
-		if !strings.Contains(cred, ":") {
-			cred += ":"
-		}
+		cred := proxyUser + ":" + proxyPass
 		encoded := base64.StdEncoding.EncodeToString([]byte(cred))
 		fmt.Fprintf(&req, "Proxy-Authorization: Basic %s\r\n", encoded)
 	}
@@ -226,7 +223,7 @@ func handshakeSOCKS4(ctx context.Context, conn net.Conn, targetHost string, targ
 	return nil
 }
 
-func handshakeSOCKS5(conn net.Conn, targetHost string, targetPort int, proxyUser string) error {
+func handshakeSOCKS5(conn net.Conn, targetHost string, targetPort int, proxyUser, proxyPass string) error {
 	// 1. Authentication method negotiation.
 	var greeting []byte
 	if proxyUser != "" {
@@ -253,7 +250,7 @@ func handshakeSOCKS5(conn net.Conn, targetHost string, targetPort int, proxyUser
 		if proxyUser == "" {
 			return errors.New("SOCKS5 proxy requires authentication (-P)")
 		}
-		user, pass, _ := strings.Cut(proxyUser, ":")
+		user, pass := proxyUser, proxyPass
 		if len(user) > 255 || len(pass) > 255 {
 			return errors.New("SOCKS5 username/password exceeds 255 bytes")
 		}
