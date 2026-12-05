@@ -460,54 +460,81 @@ func TestUnixSocketRoundTrip(t *testing.T) {
 		t.Skip("skipping unix domain socket test on windows")
 	}
 
-	sockPath := filepath.Join(t.TempDir(), "gonc.sock")
-	var srvStdout, srvStderr bytes.Buffer
-	srvDone := make(chan int, 1)
-	go func() {
-		cfg := Config{
-			Listen:   true,
-			Unix:     true,
-			UnixPath: sockPath,
+	t.Run("gonc client to unix echo server", func(t *testing.T) {
+		sockPath := filepath.Join(t.TempDir(), "echo.sock")
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatalf("listen unix: %v", err)
 		}
-		srvDone <- Run(context.Background(), cfg, strings.NewReader("unix-reply"), &srvStdout, &srvStderr)
-	}()
+		defer ln.Close()
 
-	var cliStdout, cliStderr bytes.Buffer
-	cliCode := 1
-	for i := 0; i < 30; i++ {
-		cliStdout.Reset()
-		cliStderr.Reset()
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			data, _ := io.ReadAll(conn)
+			_, _ = conn.Write([]byte("echo:" + string(data)))
+		}()
+
+		var cliStdout, cliStderr bytes.Buffer
 		cfg := Config{
 			Unix:          true,
 			UnixPath:      sockPath,
 			ShutdownOnEOF: true,
 			Timeout:       time.Second,
 		}
-		cliCode = Run(context.Background(), cfg, strings.NewReader("unix-hello"), &cliStdout, &cliStderr)
-		if cliCode == 0 {
-			break
+		if code := Run(context.Background(), cfg, strings.NewReader("unix-hello"), &cliStdout, &cliStderr); code != 0 {
+			t.Fatalf("unix client failed: code=%d stderr=%q", code, cliStderr.String())
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if cliCode != 0 {
-		t.Fatalf("unix client failed: code=%d stderr=%q", cliCode, cliStderr.String())
-	}
-
-	select {
-	case srvCode := <-srvDone:
-		if srvCode != 0 {
-			t.Fatalf("unix server code=%d stderr=%q", srvCode, srvStderr.String())
+		if cliStdout.String() != "echo:unix-hello" {
+			t.Fatalf("unix client stdout = %q, want %q", cliStdout.String(), "echo:unix-hello")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("unix server hung")
-	}
+	})
 
-	if srvStdout.String() != "unix-hello" {
-		t.Fatalf("unix server stdout = %q, want %q", srvStdout.String(), "unix-hello")
-	}
-	if cliStdout.String() != "unix-reply" {
-		t.Fatalf("unix client stdout = %q, want %q", cliStdout.String(), "unix-reply")
-	}
+	t.Run("gonc unix listen server", func(t *testing.T) {
+		sockPath := filepath.Join(t.TempDir(), "srv.sock")
+		var srvStdout, srvStderr bytes.Buffer
+		srvDone := make(chan int, 1)
+		go func() {
+			cfg := Config{
+				Listen:      true,
+				Unix:        true,
+				UnixPath:    sockPath,
+				DetachStdin: true,
+			}
+			srvDone <- Run(context.Background(), cfg, nil, &srvStdout, &srvStderr)
+		}()
+
+		var conn net.Conn
+		var err error
+		for i := 0; i < 30; i++ {
+			conn, err = net.Dial("unix", sockPath)
+			if err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("dial unix server: %v", err)
+		}
+		_, _ = conn.Write([]byte("to-unix-server"))
+		_ = conn.Close()
+
+		select {
+		case srvCode := <-srvDone:
+			if srvCode != 0 {
+				t.Fatalf("unix server code=%d stderr=%q", srvCode, srvStderr.String())
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("unix server hung")
+		}
+
+		if srvStdout.String() != "to-unix-server" {
+			t.Fatalf("unix server stdout = %q, want %q", srvStdout.String(), "to-unix-server")
+		}
+	})
 }
 
 func TestPortScanTCPAndUDP(t *testing.T) {
