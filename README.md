@@ -7,7 +7,32 @@ OpenBSD `nc` 호환 옵션과 동작을 제공하는 Go 기반 netcat 도구입�
 
 ---
 
-## 설치 / Installation
+## 설치 없이 바로 사용 / Prebuilt Binaries
+
+GitHub Releases에서 OS·아키텍처에 맞는 단일 정적 바이너리(`CGO_ENABLED=0`, 외부 공유 라이브러리 의존성 없음)를 내려받아 별도 설치 없이 바로 실행할 수 있습니다.
+
+Download a standalone static binary (zero runtime library dependencies) from [GitHub Releases](https://github.com/jongho/go-nc/releases) and run it directly:
+
+```bash
+# Linux (amd64) — Ubuntu, Debian, Alpine 등 배포판 무관
+curl -fsSL https://github.com/jongho/go-nc/releases/latest/download/gonc-linux-amd64 -o gonc
+chmod +x gonc
+./gonc -h
+
+# macOS (Apple Silicon)
+curl -fsSL https://github.com/jongho/go-nc/releases/latest/download/gonc-darwin-arm64 -o gonc
+chmod +x gonc
+./gonc -h
+```
+
+제공 바이너리 (Release artifacts):
+- `gonc-linux-amd64`, `gonc-linux-arm64`, `gonc-linux-armv7`
+- `gonc-darwin-amd64`, `gonc-darwin-arm64`
+- `gonc-windows-amd64.exe`, `gonc-windows-arm64.exe`
+- `gonc-freebsd-amd64`
+- `checksums.txt` (SHA-256 검증용)
+
+## Go로 설치 및 빌드 / Install & Build from Source
 
 Go 1.24 이상이 필요합니다 (Requires Go 1.24+).
 
@@ -15,7 +40,7 @@ Go 1.24 이상이 필요합니다 (Requires Go 1.24+).
 go install github.com/jongho/go-nc/cmd/gonc@latest
 ```
 
-소스에서 직접 빌드 (Build from source):
+소스에서 정적 바이너리 직접 빌드 (Build static binary from source):
 
 ```bash
 git clone https://github.com/jongho/go-nc.git
