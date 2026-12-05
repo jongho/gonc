@@ -159,7 +159,8 @@ func TestReadWithDataAndError(t *testing.T) {
 		_ = c2.Close()
 	}()
 
-	if err := relayConn(context.Background(), cfg, c1, &dataAndEOFReader{data: []byte("final-chunk")}, &stdout, &stderr); err != nil {
+	pump := newStdinPump(context.Background(), cfg, &dataAndEOFReader{data: []byte("final-chunk")})
+	if err := relayConn(context.Background(), cfg, c1, pump, &stdout, &stderr); err != nil {
 		t.Fatalf("relayConn error: %v", err)
 	}
 	if got := <-received; got != "final-chunk" {

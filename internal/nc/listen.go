@@ -8,11 +8,11 @@ import (
 	"strconv"
 )
 
-func runListen(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
+func runListen(ctx context.Context, cfg Config, pump *stdinPump, stdout, stderr io.Writer) int {
 	if cfg.UDP {
-		return runListenPacket(ctx, cfg, stdin, stdout, stderr)
+		return runListenPacket(ctx, cfg, pump, stdout, stderr)
 	}
-	return runListenStream(ctx, cfg, stdin, stdout, stderr)
+	return runListenStream(ctx, cfg, pump, stdout, stderr)
 }
 
 func listenAddress(cfg Config) string {
@@ -22,7 +22,7 @@ func listenAddress(cfg Config) string {
 	return net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Ports[0]))
 }
 
-func runListenStream(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
+func runListenStream(ctx context.Context, cfg Config, pump *stdinPump, stdout, stderr io.Writer) int {
 	network := cfg.networkName()
 	addr := listenAddress(cfg)
 
@@ -65,7 +65,7 @@ func runListenStream(ctx context.Context, cfg Config, stdin io.Reader, stdout, s
 			fmt.Fprintf(stderr, "Connection received on %s\n", conn.RemoteAddr().String())
 		}
 
-		if err := relayConn(ctx, cfg, conn, stdin, stdout, stderr); err != nil {
+		if err := relayConn(ctx, cfg, conn, pump, stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "%s\n", err)
 			if !cfg.KeepOpen {
 				return 1
@@ -78,7 +78,7 @@ func runListenStream(ctx context.Context, cfg Config, stdin io.Reader, stdout, s
 	}
 }
 
-func runListenPacket(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
+func runListenPacket(ctx context.Context, cfg Config, pump *stdinPump, stdout, stderr io.Writer) int {
 	network := cfg.networkName()
 	addr := listenAddress(cfg)
 
@@ -96,7 +96,7 @@ func runListenPacket(ctx context.Context, cfg Config, stdin io.Reader, stdout, s
 		fmt.Fprintf(stderr, "Listening on %s (%s)\n", pc.LocalAddr().String(), network)
 	}
 
-	if err := relayPacketConn(ctx, cfg, pc, stdin, stdout, stderr); err != nil {
+	if err := relayPacketConn(ctx, cfg, pc, pump, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "%s\n", err)
 		return 1
 	}
