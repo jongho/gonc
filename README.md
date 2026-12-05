@@ -9,9 +9,9 @@ OpenBSD `nc` 호환 옵션과 동작을 제공하는 Go 기반 netcat 도구입�
 
 ## 설치 없이 바로 사용 / Prebuilt Binaries
 
-GitHub Releases에서 OS·아키텍처에 맞는 단일 정적 바이너리(`CGO_ENABLED=0`, 외부 공유 라이브러리 의존성 없음)를 내려받아 별도 설치 없이 바로 실행할 수 있습니다.
+GitHub Releases에서 OS·아키텍처에 맞는 단일 바이너리(`CGO_ENABLED=0`)를 내려받아 별도 설치 없이 바로 실행할 수 있습니다. Linux·FreeBSD 바이너리는 완전한 정적 바이너리이고, macOS·Windows 바이너리는 OS 기본 시스템 라이브러리만 사용합니다.
 
-Download a standalone static binary (zero runtime library dependencies) from [GitHub Releases](https://github.com/jongho/gonc/releases) and run it directly:
+Download a standalone binary from [GitHub Releases](https://github.com/jongho/gonc/releases) and run it directly. Linux and FreeBSD builds are fully static; macOS and Windows builds use only the OS system libraries:
 
 ```bash
 # Linux (amd64) — Ubuntu, Debian, Alpine 등 배포판 무관
@@ -33,6 +33,14 @@ chmod +x gonc
 - `gonc-windows-amd64.exe`, `gonc-windows-arm64.exe`
 - `gonc-freebsd-amd64`
 - `checksums.txt` (SHA-256 검증용)
+
+내려받은 파일 검증 (Verify downloads):
+
+```bash
+curl -fsSLO https://github.com/jongho/gonc/releases/latest/download/checksums.txt
+curl -fsSLO https://github.com/jongho/gonc/releases/latest/download/gonc-linux-amd64
+sha256sum -c --ignore-missing checksums.txt
+```
 
 ## Go로 설치 및 빌드 / Install & Build from Source
 
@@ -64,6 +72,15 @@ gonc [options] host:port
 - `stdout`에는 네트워크에서 수신한 원본 데이터만 출력됩니다.
 - `-v` 진행 메시지, `--stats`, `--checksum`, `--hexdump`, 오류 메시지는 모두 `stderr`로 출력됩니다.
 - 기본 종료 규칙은 OpenBSD `nc`를 따릅니다. `stdin`이 EOF에 도달했을 때 소켓 쓰기 쪽을 닫으려면 `-N`을 사용하세요.
+- 연결이 거부되거나 시간이 지나 실패한 포트는 `-v`를 줄 때만 메시지를 출력합니다(OpenBSD `nc`와 같음). 이름 풀이 실패와 프록시 오류는 항상 출력합니다.
+
+### 종료 코드 / Exit status
+
+| 코드 | 의미 | Meaning |
+|---|---|---|
+| `0` | 성공. 포트를 여러 개 주면 하나라도 연결되면 성공, `-z`는 하나라도 열려 있으면 성공 | Success; with several ports, at least one connected (`-z`: at least one open) |
+| `1` | 연결 실패, 전송 중 오류, 잘못된 옵션 | Connection failure, relay error, or invalid options |
+| `130`, `143` | `SIGINT`(Ctrl-C), `SIGTERM`으로 중단됨. 통계·체크섬은 출력한 뒤 종료 | Interrupted by `SIGINT` or `SIGTERM` (summaries are still printed) |
 
 ---
 
@@ -75,7 +92,7 @@ gonc [options] host:port
 |---|---|---|
 | `-4`, `-6` | IPv4 / IPv6만 사용 | Use IPv4 or IPv6 only |
 | `-u` | UDP 모드 | Use UDP instead of TCP |
-| `-U` | 유닉스 도메인 소켓 | Use UNIX-domain sockets |
+| `-U` | 유닉스 도메인 소켓(`-u`와 함께 쓰면 datagram 소켓) | Use UNIX-domain sockets (datagram with `-u`) |
 | `-l` | 대기(서버) 모드 | Listen mode for inbound connections |
 | `-k` | `-l`과 함께 연결 종료 후 다음 연결 계속 수락 | Keep listening for multiple sequential connections |
 | `-p port` | 출발지 포트(연결 시) 또는 대기 포트(`-l` 시) | Local source port or listen port with `-l` |
@@ -91,12 +108,12 @@ gonc [options] host:port
 | `-i secs` | 보내는 줄 사이와 포트 검사 사이 간격(초). 받는 쪽은 늦추지 않음 | Delay between lines sent and ports scanned (received data is not delayed) |
 | `-x addr[:port]` | 프록시 주소 및 포트(기본: SOCKS `1080`, HTTP `3128`) | Proxy address and optional port |
 | `-X proto` | 프록시 프로토콜(`4`, `4A`, `5`, `connect`, 기본 `5`) | Proxy protocol (`4`, `4A`, `5`, or `connect`) |
-| `-P user` | 프록시 인증 사용자명. 비밀번호는 환경 변수 `GONC_PROXY_PASSWORD`로 준다 | Proxy authentication username; password from `GONC_PROXY_PASSWORD` |
+| `-P user` | 프록시 인증 사용자명(비밀번호는 환경 변수 `GONC_PROXY_PASSWORD`로 지정) | Proxy authentication username (password from `GONC_PROXY_PASSWORD`) |
 | `-I len`, `-O len` | TCP 수신·송신 소켓 버퍼 크기(바이트) | TCP receive and send buffer length |
 | `-T keyword` | IP TOS / DSCP 키워드 또는 숫자(`0x10`, `ef`, `af21` 등) | IP Type of Service / DSCP keyword or value |
 | `-M ttl` | 송신 IPv4 TTL / IPv6 Hop Limit (`1`～`255`) | Outgoing IPv4 TTL / IPv6 Hop Limit |
-| `-r` | `-z` 포트 검사 순서 무작위화 | Randomize remote port order |
-| `-W n` | UDP 패킷 `n`개 수신 후 종료 | Terminate after receiving `n` UDP packets |
+| `-r` | 여러 포트에 연결하거나 검사(`-z`)할 때 포트 순서 무작위화 | Randomize remote port order (connects and `-z` scans) |
+| `-W n` | UDP 패킷 `n`개 수신 후 종료(`-u` 필요) | Terminate after receiving `n` UDP packets (requires `-u`) |
 | `-h` | 도움말 출력 | Print usage help |
 
 ### `gonc` 고유 옵션 (긴 옵션 전용)
@@ -130,6 +147,10 @@ tar cf - . | gzip -9 | gonc -N -v --checksum --stats 192.0.2.10 9090
 ```bash
 gonc -lk 9090
 ```
+
+`stdin` 입력은 연결 사이에 이어서 전달됩니다. 연결이 없는 동안 들어온 입력은 버리지 않고 다음 연결로 보냅니다.
+
+Input on `stdin` is shared across connections; input that arrives between connections is sent to the next one.
 
 ### 포트 범위 검사 (`-z`)
 
@@ -173,7 +194,7 @@ gonc -x 127.0.0.1:1080 example.com 80
 GONC_PROXY_PASSWORD='secret' gonc -x 127.0.0.1:3128 -X connect -P user example.com 443
 ```
 
-비밀번호를 `-P user:pass`처럼 명령줄에 쓰면 같은 장비의 다른 사용자가 `ps`로 볼 수 있고 셸 기록에도 남는다. 호환을 위해 아직 받지만 경고를 출력한다. 비밀번호는 `GONC_PROXY_PASSWORD`로 준다.
+비밀번호를 `-P user:pass`처럼 명령줄에 쓰면 같은 장비의 다른 사용자가 `ps`로 볼 수 있고 셸 기록에도 남습니다. 호환을 위해 아직 받지만 경고를 출력합니다. 비밀번호는 `GONC_PROXY_PASSWORD`로 지정하세요.
 
 Passwords given as `-P user:pass` are visible to other users via `ps` and stay in shell history. They are still accepted for compatibility but print a warning; use `GONC_PROXY_PASSWORD` instead.
 

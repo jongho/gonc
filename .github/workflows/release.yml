@@ -12,22 +12,23 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: stable
       - run: go vet ./...
       - run: go test -race ./...
       - run: CGO_ENABLED=0 go test ./...
 
   release:
+    # Build with the current stable Go so binaries include the latest security fixes.
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: stable
 
       - name: Build static standalone binaries
         run: |
