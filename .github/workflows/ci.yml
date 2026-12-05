@@ -53,7 +53,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm }}
         run: |
-          go build -trimpath -ldflags="-s -w" -o gonc-build ./cmd/gonc
+          go build -trimpath -ldflags="-s -w" -o gonc-build .
           file gonc-build
           if [ "$GOOS" = "linux" ]; then
             file gonc-build | grep -q "statically linked"

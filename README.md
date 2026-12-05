@@ -1,4 +1,4 @@
-# go-nc (`gonc`)
+# gonc
 
 OpenBSD `nc` 호환 옵션과 동작을 제공하는 Go 기반 netcat 도구입니다.
 기본 `nc` 기능에 더해 전송 데이터의 SHA-256 체크섬(`--checksum`), 전송 통계(`--stats`), 방향별 hexdump(`--hexdump`)를 `stderr`로 출력할 수 있습니다.
@@ -11,16 +11,16 @@ OpenBSD `nc` 호환 옵션과 동작을 제공하는 Go 기반 netcat 도구입�
 
 GitHub Releases에서 OS·아키텍처에 맞는 단일 정적 바이너리(`CGO_ENABLED=0`, 외부 공유 라이브러리 의존성 없음)를 내려받아 별도 설치 없이 바로 실행할 수 있습니다.
 
-Download a standalone static binary (zero runtime library dependencies) from [GitHub Releases](https://github.com/jongho/go-nc/releases) and run it directly:
+Download a standalone static binary (zero runtime library dependencies) from [GitHub Releases](https://github.com/jongho/gonc/releases) and run it directly:
 
 ```bash
 # Linux (amd64) — Ubuntu, Debian, Alpine 등 배포판 무관
-curl -fsSL https://github.com/jongho/go-nc/releases/latest/download/gonc-linux-amd64 -o gonc
+curl -fsSL https://github.com/jongho/gonc/releases/latest/download/gonc-linux-amd64 -o gonc
 chmod +x gonc
 ./gonc -h
 
 # macOS (Apple Silicon)
-curl -fsSL https://github.com/jongho/go-nc/releases/latest/download/gonc-darwin-arm64 -o gonc
+curl -fsSL https://github.com/jongho/gonc/releases/latest/download/gonc-darwin-arm64 -o gonc
 chmod +x gonc
 ./gonc -h
 ```
@@ -37,14 +37,14 @@ chmod +x gonc
 Go 1.24 이상이 필요합니다 (Requires Go 1.24+).
 
 ```bash
-go install github.com/jongho/go-nc/cmd/gonc@latest
+go install github.com/jongho/gonc@latest
 ```
 
 소스에서 정적 바이너리 직접 빌드 (Build static binary from source):
 
 ```bash
-git clone https://github.com/jongho/go-nc.git
-cd go-nc
+git clone https://github.com/jongho/gonc.git
+cd gonc
 make build
 ./bin/gonc -h
 ```
@@ -97,7 +97,7 @@ gonc [options] host:port
 | `-W n` | UDP 패킷 `n`개 수신 후 종료 | Terminate after receiving `n` UDP packets |
 | `-h` | 도움말 출력 | Print usage help |
 
-### `go-nc` 고유 옵션 (긴 옵션 전용)
+### `gonc` 고유 옵션 (긴 옵션 전용)
 
 | 옵션 | 설명 | Description |
 |---|---|---|

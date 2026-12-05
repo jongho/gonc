@@ -7,7 +7,7 @@ all: build
 
 build:
 	mkdir -p bin
-	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o bin/gonc ./cmd/gonc
+	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o bin/gonc .
 
 test:
 	go test ./...
