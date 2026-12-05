@@ -29,9 +29,10 @@ func runScan(ctx context.Context, cfg Config, stderr io.Writer) int {
 	}
 
 	proto := cfg.portLookupProto()
+	ports := orderedPorts(cfg.Ports, cfg.Randomize)
 	anyOpen := false
 
-	for idx, port := range cfg.Ports {
+	for idx, port := range ports {
 		if idx > 0 && cfg.Interval > 0 {
 			if err := sleepContext(ctx, cfg.Interval); err != nil {
 				break

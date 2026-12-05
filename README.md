@@ -87,6 +87,14 @@ gonc [options] host:port
 | `-d` | `stdin`을 읽지 않음 | Detach from stdin |
 | `-C` | 줄 끝 LF를 CRLF(`\r\n`)로 변환해 전송 | Send CRLF as line-ending |
 | `-i secs` | 줄 전송 및 포트 검사 간격(초) | Delay interval for lines sent and ports scanned |
+| `-x addr[:port]` | 프록시 주소 및 포트(기본: SOCKS `1080`, HTTP `3128`) | Proxy address and optional port |
+| `-X proto` | 프록시 프로토콜(`4`, `4A`, `5`, `connect`, 기본 `5`) | Proxy protocol (`4`, `4A`, `5`, or `connect`) |
+| `-P user[:pass]` | 프록시 인증 사용자명(또는 `user:pass`) | Proxy authentication username (or `user:pass`) |
+| `-I len`, `-O len` | TCP 수신·송신 소켓 버퍼 크기(바이트) | TCP receive and send buffer length |
+| `-T keyword` | IP TOS / DSCP 키워드 또는 숫자(`0x10`, `ef`, `af21` 등) | IP Type of Service / DSCP keyword or value |
+| `-M ttl` | 송신 IPv4 TTL / IPv6 Hop Limit (`1`~`255`) | Outgoing IPv4 TTL / IPv6 Hop Limit |
+| `-r` | `-z` 포트 검사 순서 무작위화 | Randomize remote port order |
+| `-W n` | UDP 패킷 `n`개 수신 후 종료 | Terminate after receiving `n` UDP packets |
 | `-h` | 도움말 출력 | Print usage help |
 
 ### `go-nc` 고유 옵션 (긴 옵션 전용)
@@ -151,6 +159,16 @@ echo "hello" | gonc -NU /tmp/example.sock
 
 ```bash
 printf "GET / HTTP/1.0\nHost: example.com\n\n" | gonc -C -N example.com 80
+```
+
+### 프록시 경유 연결 (`-x`, `-X`, `-P`)
+
+```bash
+# SOCKS5 프록시 (기본 프로토콜 5, 기본 포트 1080)
+gonc -x 127.0.0.1:1080 example.com 80
+
+# HTTP CONNECT 프록시 + 인증
+gonc -x 127.0.0.1:3128 -X connect -P user:pass example.com 443
 ```
 
 ### 트래픽 hexdump 관찰 (`--hexdump`)

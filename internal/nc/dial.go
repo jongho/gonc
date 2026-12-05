@@ -4,12 +4,16 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"strconv"
 )
 
 func buildDialer(cfg Config) (*net.Dialer, error) {
-	d := &net.Dialer{Timeout: cfg.Timeout}
+	d := &net.Dialer{
+		Timeout: cfg.Timeout,
+		Control: makeSocketControl(cfg),
+	}
 	if cfg.SourceAddr == "" && cfg.SourcePort == "" {
 		return d, nil
 	}
@@ -37,6 +41,10 @@ func buildDialer(cfg Config) (*net.Dialer, error) {
 }
 
 func dialTarget(ctx context.Context, cfg Config, port int) (net.Conn, error) {
+	if cfg.ProxyAddr != "" {
+		return dialViaProxy(ctx, cfg, cfg.Host, port)
+	}
+
 	dialer, err := buildDialer(cfg)
 	if err != nil {
 		return nil, err
@@ -51,6 +59,17 @@ func dialTarget(ctx context.Context, cfg Config, port int) (net.Conn, error) {
 	}
 
 	return dialer.DialContext(ctx, network, addr)
+}
+
+func orderedPorts(ports []int, randomize bool) []int {
+	if !randomize || len(ports) <= 1 {
+		return ports
+	}
+	out := append([]int(nil), ports...)
+	rand.Shuffle(len(out), func(i, j int) {
+		out[i], out[j] = out[j], out[i]
+	})
+	return out
 }
 
 func runClient(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -74,8 +93,9 @@ func runClient(ctx context.Context, cfg Config, stdin io.Reader, stdout, stderr 
 	}
 
 	proto := cfg.portLookupProto()
+	ports := orderedPorts(cfg.Ports, cfg.Randomize)
 	exitCode := 0
-	for idx, port := range cfg.Ports {
+	for idx, port := range ports {
 		if idx > 0 && cfg.Interval > 0 {
 			if err := sleepContext(ctx, cfg.Interval); err != nil {
 				return exitCode

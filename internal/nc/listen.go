@@ -26,7 +26,7 @@ func runListenStream(ctx context.Context, cfg Config, stdin io.Reader, stdout, s
 	network := cfg.networkName()
 	addr := listenAddress(cfg)
 
-	var lc net.ListenConfig
+	lc := net.ListenConfig{Control: makeSocketControl(cfg)}
 	ln, err := lc.Listen(ctx, network, addr)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -82,7 +82,7 @@ func runListenPacket(ctx context.Context, cfg Config, stdin io.Reader, stdout, s
 	network := cfg.networkName()
 	addr := listenAddress(cfg)
 
-	var lc net.ListenConfig
+	lc := net.ListenConfig{Control: makeSocketControl(cfg)}
 	pc, err := lc.ListenPacket(ctx, network, addr)
 	if err != nil {
 		if ctx.Err() != nil {
