@@ -123,6 +123,32 @@ func TestProxyHTTPConnect(t *testing.T) {
 	if stdout.String() != "BANNER:echo:hello-http" {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), "BANNER:echo:hello-http")
 	}
+
+	// Verify non-2xx HTTP CONNECT status (e.g. 407) fails cleanly with status text.
+	errLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen err proxy: %v", err)
+	}
+	defer errLn.Close()
+	go func() {
+		c, err := errLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = http.ReadRequest(bufio.NewReader(c))
+		_, _ = io.WriteString(c, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n\r\n")
+	}()
+
+	stdout.Reset()
+	stderr.Reset()
+	cfg.ProxyAddr = errLn.Addr().String()
+	if code := Run(context.Background(), cfg, strings.NewReader("x"), &stdout, &stderr); code != 1 {
+		t.Fatalf("407 expected code=1, got %d", code)
+	}
+	if !strings.Contains(stderr.String(), "407 Proxy Authentication Required") {
+		t.Fatalf("expected 407 status in stderr, got %q", stderr.String())
+	}
 }
 
 func TestProxySOCKS4And4A(t *testing.T) {
