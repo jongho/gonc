@@ -88,7 +88,7 @@ gonc [options] host:port
 | `-q secs` | `stdin` EOF 뒤 `secs`초 후 종료(음수면 계속 대기) | Quit `secs` after EOF on stdin (negative waits forever) |
 | `-d` | `stdin`을 읽지 않음 | Detach from stdin |
 | `-C` | 줄 끝 LF를 CRLF(`\r\n`)로 변환해 전송 | Send CRLF as line-ending |
-| `-i secs` | 줄 전송 및 포트 검사 간격(초) | Delay interval for lines sent and ports scanned |
+| `-i secs` | 보내는 줄 사이와 포트 검사 사이 간격(초). 받는 쪽은 늦추지 않음 | Delay between lines sent and ports scanned (received data is not delayed) |
 | `-x addr[:port]` | 프록시 주소 및 포트(기본: SOCKS `1080`, HTTP `3128`) | Proxy address and optional port |
 | `-X proto` | 프록시 프로토콜(`4`, `4A`, `5`, `connect`, 기본 `5`) | Proxy protocol (`4`, `4A`, `5`, or `connect`) |
 | `-P user` | 프록시 인증 사용자명. 비밀번호는 환경 변수 `GONC_PROXY_PASSWORD`로 준다 | Proxy authentication username; password from `GONC_PROXY_PASSWORD` |

@@ -2,11 +2,15 @@ package nc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
+	"sync"
 )
 
 func buildDialer(cfg Config) (*net.Dialer, error) {
@@ -51,14 +55,45 @@ func dialTarget(ctx context.Context, cfg Config, port int) (net.Conn, error) {
 	}
 
 	network := cfg.networkName()
-	var addr string
-	if cfg.Unix {
-		addr = cfg.UnixPath
-	} else {
-		addr = net.JoinHostPort(cfg.Host, strconv.Itoa(port))
+	if !cfg.Unix {
+		return dialer.DialContext(ctx, network, net.JoinHostPort(cfg.Host, strconv.Itoa(port)))
 	}
 
-	return dialer.DialContext(ctx, network, addr)
+	// A unixgram client needs its own bound path, or the server cannot send replies
+	// (OpenBSD nc creates a temporary socket for -uU as well).
+	tempPath := ""
+	if cfg.UDP && dialer.LocalAddr == nil {
+		tempPath = filepath.Join(os.TempDir(), fmt.Sprintf("gonc-%d-%08x.sock", os.Getpid(), rand.Uint32()))
+		dialer.LocalAddr = &net.UnixAddr{Name: tempPath, Net: network}
+	}
+	conn, err := dialer.DialContext(ctx, network, cfg.UnixPath)
+	if tempPath == "" {
+		return conn, err
+	}
+	if err != nil {
+		_ = os.Remove(tempPath)
+		return nil, err
+	}
+	return &unlinkOnClose{Conn: conn, path: tempPath}, nil
+}
+
+// unlinkOnClose removes a temporary unix socket path when the connection is closed.
+type unlinkOnClose struct {
+	net.Conn
+	path string
+	once sync.Once
+}
+
+func (c *unlinkOnClose) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { _ = os.Remove(c.path) })
+	return err
+}
+
+// isResolveError reports whether err is a name resolution failure, which nc always reports.
+func isResolveError(err error) bool {
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr)
 }
 
 func orderedPorts(ports []int, randomize bool) []int {
@@ -114,7 +149,11 @@ func runClient(ctx context.Context, cfg Config, pump *stdinPump, stdout, stderr 
 			if ctx.Err() != nil {
 				return exitCode()
 			}
-			fmt.Fprintf(stderr, "Can't connect to %s %d: %s\n", cfg.Host, port, err)
+			// Like OpenBSD nc, a refused or timed-out port is only reported with -v;
+			// name resolution and proxy failures are always reported.
+			if cfg.Verbose >= 1 || cfg.ProxyAddr != "" || isResolveError(err) {
+				fmt.Fprintf(stderr, "connect to %s port %d (%s) failed: %s\n", cfg.Host, port, proto, err)
+			}
 			continue
 		}
 		connected = true

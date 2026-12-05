@@ -54,9 +54,9 @@ type hexStream struct {
 
 // sharedHexDumper coordinates synchronized hexdump output across directions.
 type sharedHexDumper struct {
-	mu     sync.Mutex
-	w      io.Writer
-	closed bool
+	mu      sync.Mutex
+	w       io.Writer
+	closed  bool
 	streams []*hexStream
 }
 
